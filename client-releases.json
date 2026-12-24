@@ -3,7 +3,7 @@
   "applicationId": "com.risecity.mobile",
   "releases": [
     {"tag": "data-v1.0", "file": "data_risecity.zip", "size": 458858414, "sha256": "608d27efa3215b1ad97c181288b6c33110202a10a45c9c11ef365a10e99af68b", "format": "resa-packed", "url": "https://github.com/risecityrp/risecity/releases/download/data-v1.0/data_risecity.zip"},
-    {"tag": "v1.0", "file": "cache_risecity.zip", "size": 2077400788, "sha256": "72b61b7d762c22937e131ce26dc0fddbc256e0ecf0a471304f647c2351e73bc9", "format": "classic-mod-overlay", "url": "https://github.com/risecityrp/risecity/releases/download/v1.0/cache_risecity.zip"}
+    {"tag": "cache-v1.0", "file": "cache_risecity.zip", "size": 2045843659, "sha256": "0b28eb462500c9e3e5ea3c4ce5099d6c08a415b3cdc58d07a32b58080d9b1dbc", "format": "classic-mod-overlay", "url": "https://github.com/risecityrp/risecity/releases/download/cache-v1.0/cache_risecity.zip"}
   ],
   "partnerRuntimeReference": {
     "repository": "michelsilva3568-bot/Laucher-Legacy-",

@@ -2,16 +2,16 @@ package com.risecity.mobile;
 import android.content.Context;
 import java.io.File;
 final class Config {
-    static final String VERSION="1.0.0", HOST="52.67.13.236";
+    static final String VERSION="1.2.3", HOST="52.67.13.236";
     static final int PORT=7777;
     static final boolean INSTALL_COMPATIBLE=false; // ReSA-packed base is not a verified classic runtime cache.
     static final String BASE_URL="https://github.com/risecityrp/risecity/releases/download/data-v1.0/data_risecity.zip";
-    static final String MOD_URL="https://github.com/risecityrp/risecity/releases/download/v1.0/cache_risecity.zip";
-    static final long BASE_BYTES=458858414L, MOD_BYTES=2077400788L, TOTAL=BASE_BYTES+MOD_BYTES;
+    static final String MOD_URL="https://github.com/risecityrp/risecity/releases/download/cache-v1.0/cache_risecity.zip";
+    static final long BASE_BYTES=458858414L, MOD_BYTES=2045843659L, TOTAL=BASE_BYTES+MOD_BYTES;
     static final long BASE_UNPACKED=812645925L, MOD_UNPACKED=4594853696L;
     static final String BASE_HASH="608d27efa3215b1ad97c181288b6c33110202a10a45c9c11ef365a10e99af68b";
-    static final String MOD_HASH="72b61b7d762c22937e131ce26dc0fddbc256e0ecf0a471304f647c2351e73bc9";
-    static final String INSTALL_ID="data-v1.0+cache-v1.0-20261223";
+    static final String MOD_HASH="0b28eb462500c9e3e5ea3c4ce5099d6c08a415b3cdc58d07a32b58080d9b1dbc";
+    static final String INSTALL_ID="data-v1.0+cache-v1.0-20261224";
     static File gameDir(Context c) {
         File dir=c.getExternalFilesDir(null);
         if(dir==null) throw new IllegalStateException("Armazenamento externo indisponível.");
