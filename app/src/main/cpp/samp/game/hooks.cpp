@@ -223,7 +223,7 @@ namespace
                 return limit;
             }
         }
-        return 120;
+        return 60;
     }
 
     void ApplyNexionDistanceFog(bool enabled)
@@ -240,7 +240,7 @@ namespace
 
     void PaceNexionFrame()
     {
-        const int limit = NormalizeNexionFrameLimit(pSettings ? pSettings->Get().iFPSCount : 120);
+        const int limit = NormalizeNexionFrameLimit(pSettings ? pSettings->Get().iFPSCount : 60);
         timespec now{};
         clock_gettime(CLOCK_MONOTONIC, &now);
 
@@ -1852,7 +1852,7 @@ void NvUtilInit_hook()
 
     ReadSettingFile();
 
-    ApplyFPSPatch(120);
+    ApplyFPSPatch(pSettings ? static_cast<uint8_t>(pSettings->Get().iFPSCount) : 60);
 }
 struct stFile
 {

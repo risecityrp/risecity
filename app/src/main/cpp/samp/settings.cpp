@@ -89,7 +89,7 @@ CSettings::CSettings()
         m_Settings.fChatSizeY = 220.0f;
         m_Settings.iChatMaxMessages = 6;
         m_Settings.iFPSCounter = true;
-        m_Settings.iFPSCount = 120;
+        m_Settings.iFPSCount = 60;
         return;
     }
 
@@ -155,7 +155,7 @@ CSettings::CSettings()
     m_Settings.iFirstPerson = reader.GetBoolean("gui", "firstperson", true);
     m_Settings.iCutout = reader.GetBoolean("gui", "cutout", false);
     m_Settings.iFPSCounter = reader.GetBoolean("gui", "fps", true);
-    m_Settings.iFPSCount = ClampSetting(reader.GetInteger("gui", "FPSLimit", 120), 30, 240, 120);
+    m_Settings.iFPSCount = ClampSetting(reader.GetInteger("gui", "FPSLimit", 60), 30, 240, 60);
 
     // Persistência completa do painel Nexion.
     m_Settings.iNexionAspectRatio = ClampSetting(reader.GetInteger("nexion", "AspectRatio", 0), 0, 4, 0);
@@ -242,7 +242,7 @@ void CSettings::SaveNexionMenuSettings()
         FLog("Nexion settings: can't load %s (%d), saving a new file", path, static_cast<int>(loadResult));
     }
 
-    ini.SetLongValue("gui", "FPSLimit", ClampSetting(m_Settings.iFPSCount, 30, 240, 120), nullptr, true);
+    ini.SetLongValue("gui", "FPSLimit", ClampSetting(m_Settings.iFPSCount, 30, 240, 60), nullptr, true);
     ini.SetBoolValue("gui", "fps", m_Settings.iFPSCounter, nullptr, true);
 
     ini.SetLongValue("nexion", "AspectRatio", ClampSetting(m_Settings.iNexionAspectRatio, 0, 4, 0), nullptr, true);

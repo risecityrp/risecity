@@ -17,6 +17,7 @@
 extern CGame* pGame;
 extern CJavaWrapper* pJavaWrapper;
 extern CSettings* pSettings;
+extern void ApplyFPSPatch(uint8_t fps);
 
 // Declarado em gui.cpp. Desenha a prévia do HUD (status/velocímetro) dentro
 // do editor de controles, reutilizando o mesmo código do jogo.
@@ -382,7 +383,7 @@ namespace
                 return label;
             }
         }
-        return "120 FPS";
+        return "60 FPS";
     }
 
     int NextFrameRateLimit(int value)
@@ -395,7 +396,7 @@ namespace
                 return limits[(index + 1) % (sizeof(limits) / sizeof(limits[0]))];
             }
         }
-        return 120;
+        return 60;
     }
 
     int NextResolutionScale(int value)
@@ -1213,7 +1214,7 @@ void NexionSettingsMenu::draw(ImGuiRenderer* renderer)
             const int shadows = ReadNativeSetting(kSettingShadowQuality, 0, 2, 1);
             const int reflection = ReadNativeSetting(kSettingVehicleReflection, 0, 3, 1);
             const int renderScale = ReadNativeSetting(kSettingRenderScale, 0, 100, 65);
-            const int frameLimit = pSettings ? pSettings->Get().iFPSCount : 120;
+            const int frameLimit = pSettings ? pSettings->Get().iFPSCount : 60;
             drawOption("Brilho da tela", "", true, brightness / 100.0f);
             drawOption("Efeitos visuais", VisualEffectsLabel(textureQuality), false, 0.0f);
             drawOption("Taxa de quadros", FrameRateLabel(frameLimit), false, 0.0f);
@@ -1453,7 +1454,11 @@ void NexionSettingsMenu::handleTap(const ImVec2& pos)
                 ApplyVisualEffects((ReadNativeSetting(kSettingVisualPreset, 0, 3, 1) + 1) % 4);
                 break;
             case 2:
-                if (pSettings) pSettings->GetWrite().iFPSCount = NextFrameRateLimit(pSettings->Get().iFPSCount);
+                if (pSettings)
+                {
+                    pSettings->GetWrite().iFPSCount = NextFrameRateLimit(pSettings->Get().iFPSCount);
+                    ApplyFPSPatch(static_cast<uint8_t>(pSettings->Get().iFPSCount));
+                }
                 break;
             case 3:
                 SetNexionParticleEffectsEnabled(!GetNexionParticleEffectsEnabled());
@@ -1491,7 +1496,11 @@ void NexionSettingsMenu::handleTap(const ImVec2& pos)
                 RestoreNativeSetting(kSettingShadowQuality, 0, 2, 1);
                 RestoreNativeSetting(kSettingVehicleReflection, 0, 3, 1);
                 RestoreNativeSetting(kSettingBrightness, 0, 100, 60);
-                if (pSettings) pSettings->GetWrite().iFPSCount = 120;
+                if (pSettings)
+                {
+                    pSettings->GetWrite().iFPSCount = 60;
+                    ApplyFPSPatch(60);
+                }
                 SetNexionParticleEffectsEnabled(true);
                 SetNexionDistanceFogEnabled(true);
                 WriteNativeSetting(kSettingTrails, 0, 1, 1);

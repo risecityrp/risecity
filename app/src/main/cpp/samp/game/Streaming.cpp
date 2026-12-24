@@ -263,8 +263,11 @@ void CStreaming::InitImageList() {
 #if VER_SAMP
     CStreaming::AddImageToList("TEXDB\\GTA3.IMG", true);
     CStreaming::AddImageToList("TEXDB\\GTA_INT.IMG", true);
-//    CStreaming::AddImageToList("TEXDB\\SAMP.IMG", true);
-//    CStreaming::AddImageToList("TEXDB\\SAMPCOL.IMG", true);
+    // O cache do Rise City instala os arquivos do cliente nesses dois IMG.
+    // Mantê-los comentados fazia o runtime ignorar veículos, skins e parte
+    // das texturas/colisões fornecidas pelo mod.
+    CStreaming::AddImageToList("TEXDB\\SAMP.IMG", true);
+    CStreaming::AddImageToList("TEXDB\\SAMPCOL.IMG", true);
 #else
     CStreaming::AddImageToList("TEXDB\\GTA3.IMG", true);
     CStreaming::AddImageToList("TEXDB\\GTA_INT.IMG", true);

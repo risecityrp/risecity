@@ -1,12 +1,12 @@
 #include "fps_manager.h"
 #include "../main.h"
 
-uint8_t FPSManager::targetFPS = 120;
+uint8_t FPSManager::targetFPS = 60;
 bool FPSManager::initialized = false;
 
 void FPSManager::Initialize() {
     if (!initialized) {
-        SetFPS(120);
+        SetFPS(60);
         initialized = true;
     }
 }

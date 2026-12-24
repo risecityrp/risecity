@@ -413,7 +413,21 @@ public class InstallActivity extends AppCompatActivity {
             long extractedBytes = 0L;
             int lastProgress = -1;
             for (ZipEntry entry : entries) {
-                String entryName = entry.getName();
+                String entryName = entry.getName().replace('\\', '/');
+                // O cache publicado é empacotado como files/<conteúdo>, mas
+                // libGTASA procura TEXDB, DATA, ANIM e SAMP diretamente na
+                // raiz do armazenamento do cliente. Remover somente esse
+                // prefixo preserva a hierarquia e evita um cache instalado
+                // com aparência de sucesso, porém invisível ao jogo.
+                if (entryName.equals("files")) {
+                    continue;
+                }
+                if (entryName.startsWith("files/")) {
+                    entryName = entryName.substring("files/".length());
+                }
+                if (entryName.isEmpty()) {
+                    continue;
+                }
                 File target = new File(outputDir, entryName);
                 String targetPath = target.getCanonicalPath();
                 if (!targetPath.equals(outputDir.getCanonicalPath()) &&

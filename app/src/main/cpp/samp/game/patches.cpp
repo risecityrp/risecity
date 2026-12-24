@@ -92,7 +92,9 @@ void readVehiclesAudioSettings()
 
 void ApplyFPSPatch(uint8_t fps)
 {
-    uint8_t targetFPS = 120;
+    // O valor recebido era ignorado e sempre substituído por 120.
+    // O GTA Mobile armazena esse limite em um byte nas duas ABIs.
+    const uint8_t targetFPS = fps < 30 ? 30 : (fps > 240 ? 240 : fps);
 
 #if VER_x32
     CHook::WriteMemory(g_libGTASA + 0x005E49E0, (uintptr_t)&targetFPS, 1);
