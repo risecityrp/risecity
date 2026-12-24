@@ -1,0 +1,29 @@
+name: Android preview
+on:
+  push:
+    branches: ['client/android']
+    paths: ['android/**', 'integration/**', 'client-releases.json', '.github/workflows/android-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Test launcher, integration and release manifest
+        run: |
+          bash android/test.sh
+          python3 -m unittest discover -s integration -p 'test_*.py'
+      - name: Compile signed development preview
+        run: bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rise-City-Launcher-Preview
+          path: android/build/artifacts/Rise_City_v1.0.0.apk

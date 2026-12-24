@@ -1,0 +1,10 @@
+**/build/
+**/.gradle/
+**/local.properties
+**/__pycache__/
+*.apk
+*.aab
+*.keystore
+*.jks
+*.zip
+authorized-runtime/
