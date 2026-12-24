@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -64,3 +64,16 @@ jobs:
           name: apk-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publicar release v1.3.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(find app/build/outputs/apk/debug -type f -name '*.apk' -print -quit)
+          test -n "$APK"
+          cp "$APK" Rise_City.apk
+          gh release create v1.3.1 Rise_City.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Rise City v1.3.1 — Mod completo e FPS" \
+            --notes "Correção do cliente Android real: cache com precedência correta, veículos, skins, texturas HD, animações, streaming SAMP e limite de FPS configurável com padrão de 60 FPS." \
+            --target "$GITHUB_SHA"
