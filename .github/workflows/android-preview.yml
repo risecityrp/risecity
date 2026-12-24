@@ -15,14 +15,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Install SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
       - name: Test launcher, integration and release manifest
         run: |
           bash android/test.sh
           python3 -m unittest discover -s integration -p 'test_*.py'
       - name: Compile signed development preview
-        run: bash android/build.sh
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          bash android/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Rise-City-Launcher-Preview
