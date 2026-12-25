@@ -1,0 +1,1110 @@
+--- /dev/null
++++ b/src/com/risecity/mobile/RiseArchive131.java
+@@ -0,0 +1,85 @@
++package com.risecity.mobile;
++import java.io.*;
++import java.nio.file.Files;
++import java.util.*;
++final class RiseArchive131 {
++    static final long SECTOR=2048;
++    static class Rec {File file;String name;long off,size,pos;int sectors,archive;boolean valid;}
++    // IMG names are fixed-width identifiers, not paths. Parentheses, spaces and
++    // all printable bytes are legal; no identifier is ever used as a file path.
++    static String imgName(byte[] bytes){
++        int end=0;while(end<bytes.length&&bytes[end]!=0)end++;
++        if(end==0)return null;
++        for(int i=0;i<end;i++){int c=bytes[i]&255;if(c<32||c==127)return null;}
++        return new String(bytes,0,end,java.nio.charset.StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
++    }
++    static List<Rec> records(File file)throws IOException{
++        List<Rec> list=new ArrayList<>();
++        try(RandomAccessFile f=new RandomAccessFile(file,"r")){
++            if(f.length()<8||f.readInt()!=0x56455232)throw new IOException("IMG inválido: "+file.getName());
++            long count=Integer.toUnsignedLong(Integer.reverseBytes(f.readInt())),head=(8+32*count+2047)/2048*2048;
++            if(count==0||count>100000||head>f.length())throw new IOException("Diretório IMG inválido.");
++            for(int i=0;i<count;i++){Rec r=new Rec();r.file=file;r.pos=f.getFilePointer();r.off=Integer.toUnsignedLong(Integer.reverseBytes(f.readInt()))*SECTOR;r.sectors=Short.toUnsignedInt(Short.reverseBytes(f.readShort()));r.archive=Short.toUnsignedInt(Short.reverseBytes(f.readShort()));r.size=(r.archive!=0?r.archive:r.sectors)*SECTOR;
++                byte[] nm=new byte[24];f.readFully(nm);r.name=imgName(nm);
++                // Some IMG directories contain empty placeholders. Keep the original
++                // record byte-for-byte; never dereference it or use it as a replacement.
++                r.valid=r.name!=null&&r.off>=head&&r.size>0&&r.off<=f.length()-r.size;
++                list.add(r);
++            }
++        }return list;
++    }
++    static Map<String,Rec> read(File file)throws IOException{Map<String,Rec> map=new LinkedHashMap<>();for(Rec r:records(file))if(r.name!=null){Rec old=map.get(r.name);if(old==null||(!old.valid&&r.valid))map.put(r.name,r);}return map;}
++    static Map<String,String[]> ide(File root,boolean donor)throws IOException{
++        Map<String,String[]> result=new HashMap<>();
++        for(String p:new String[]{"data/peds.ide","data/vehicles.ide","SAMP/peds.ide","SAMP/vehicles.ide"}){
++            File f=donor?RiseVisualMods.donor(root,p):new File(root,p);if(!f.isFile()||f.length()>4000000)continue;
++            for(String line:new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.ISO_8859_1).split("\\r?\\n")){
++                String[] c=line.split("//",2)[0].split(",");if(c.length<3)continue;
++                try{
++                    int id=Integer.parseInt(c[0].trim());boolean vehicle=p.contains("vehicles");if(vehicle?(id<400||id>611):(id<0||id>311))continue;
++                    String a=c[1].trim().toLowerCase(Locale.ROOT),b=c[2].trim().toLowerCase(Locale.ROOT);
++                    if(a.matches("[a-z0-9_]+")&&b.matches("[a-z0-9_]+"))result.put((vehicle?"v":"p")+id,new String[]{a+".dff",b+".txd"});
++                }catch(NumberFormatException ignored){}
++            }
++        }return result;
++    }
++    static Map<String,String> mapping(File root)throws IOException{
++        Map<String,String[]> base=ide(root,false),mod=ide(root,true);Map<String,String> out=new HashMap<>();
++        for(Map.Entry<String,String[]> e:base.entrySet()){String[] d=mod.get(e.getKey());for(int i=0;i<2;i++)out.put(e.getValue()[i],d==null?e.getValue()[i]:d[i]);}return out;
++    }
++    static byte[] content(Rec r)throws IOException{if(!r.valid)throw new IOException("Registro IMG sem dados válidos: "+r.file.getName()+"/"+r.name);if(r.size>100000000)throw new IOException("IFP muito grande.");byte[] b=new byte[(int)r.size];try(RandomAccessFile f=new RandomAccessFile(r.file,"r")){f.seek(r.off);f.readFully(b);}return b;}
++    // Repack in directory order. The native streamer chains adjacent records,
++    // so appending replacements while retaining old index order is unsafe.
++    static int merge(File base,List<File> donors,File out,Map<String,String> allowed,boolean dedicatedPlayer,boolean anim)throws IOException{
++        List<Rec> stock=records(base);Map<String,Rec> replacement=new LinkedHashMap<>(), local=new LinkedHashMap<>();
++        for(int i=0;i<donors.size();i++){File d=donors.get(i);if(!d.isFile())continue;for(Rec r:records(d))if(r.valid){replacement.putIfAbsent(r.name,r);if(i==0)local.putIfAbsent(r.name,r);}}
++        Map<Rec,Rec> selected=new LinkedHashMap<>();long need=base.length();
++        for(Rec r:stock){
++            if(!r.valid)throw new IOException("Registro original fora dos limites: "+base.getName()+"/"+r.name);
++            if(anim?!r.name.endsWith(".ifp"):!(r.name.endsWith(".dff")||r.name.endsWith(".txd")))continue;
++            // Explicit ID mapping takes precedence. Ordinary assets may replace only their
++            // exact name in the corresponding archive; never mix unrelated banks.
++            String mapped=allowed.get(r.name);
++            Rec x=mapped==null?local.get(r.name):replacement.get(mapped);
++            if(x==null)x=local.get(r.name);
++            if(x==null)continue;
++            selected.put(r,x);need+=Math.max(0,x.size-r.size)+(anim?r.size:0);
++        }
++        if(selected.isEmpty())return 0;
++        if(base.getUsableSpace()<need+134217728L)throw new IOException("Espaço insuficiente para "+base.getName());
++        long head=(8+32L*stock.size()+2047)/2048*2048;
++        try(RandomAccessFile w=new RandomAccessFile(out,"rw");RandomAccessFile b=new RandomAccessFile(base,"r")){
++            w.setLength(0);byte[] buf=new byte[262144];byte[] header=new byte[(int)head];b.readFully(header);w.write(header);
++            long offset=head;
++            for(Rec r:stock){Rec x=selected.get(r);if(x==null)x=r;long size=x.size;int sectors=x.sectors,archive=x.archive;
++                w.seek(offset);
++                if(anim&&selected.containsKey(r)){byte[] merged=RiseIfp.merge(content(r),content(x),null);size=(merged.length+2047L)/2048*2048;sectors=(int)(size/2048);archive=0;if(sectors>65535)throw new IOException("IFP excede limite IMG.");w.write(merged);w.setLength(offset+size);}
++                else {RandomAccessFile d=x.file.equals(base)?b:new RandomAccessFile(x.file,"r");try{d.seek(x.off);long left=x.size;while(left>0){int n=(int)Math.min(left,buf.length);d.readFully(buf,0,n);w.write(buf,0,n);left-=n;}}finally{if(d!=b)d.close();}}
++                w.seek(r.pos);w.writeInt(Integer.reverseBytes((int)(offset/SECTOR)));w.writeShort(Short.reverseBytes((short)sectors));w.writeShort(Short.reverseBytes((short)archive));offset+=size;
++            }w.setLength(offset);w.getFD().sync();
++        }
++        long next=head;for(Rec r:records(out)){if(!r.valid||r.off!=next)throw new IOException("IMG não contíguo: "+r.name);next+=r.size;}
++        if(next!=out.length())throw new IOException("IMG final inconsistente.");
++        return selected.size();
++    }
++}
+--- /dev/null
++++ b/src/com/risecity/mobile/RiseBrokenLegacy.java
+@@ -0,0 +1,161 @@
++package com.risecity.mobile;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.view.View;
++import java.io.*;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.util.*;
++
++/** Only data assets. A journal and original files survive an interrupted update. */
++public final class RiseBrokenLegacy {
++    static final String STATE=".rise-visual-131", DEFER="deferred_131";
++    static final String PREFIX="FM Mods 1.4/data/com.risecity.mobile/files/";
++    private static final String[] GROUPS={"gta3","gta_int","txd","player","playerhi","samp","mobile","menu"};
++    static volatile boolean busy=false;
++    static File state(File root){return new File(root,STATE);}
++    static boolean resolved(File root){try{return "131r1".equals(read(new File(state(root),"active")));}catch(IOException e){return false;}}
++    static boolean pending(File root){return new File(state(root),"plan").exists()&&!new File(state(root),"active").exists();}
++    static String visualPath(String path){
++        String p=path.startsWith(PREFIX)?path.substring(PREFIX.length()):path;
++        if(p.matches("data/(timecyc|colorcycle)\\.dat")||p.matches("(data|SAMP)/(peds|vehicles)\\.ide")||p.matches("texdb/(gta3|gta_int|samp|player)\\.img")||p.equals("anim/ped.ifp")||p.equals("anim/anim.img")||p.equals("SAMP/ped.ifp"))return p;
++        for(String g:GROUPS) if(p.startsWith("texdb/"+g+"/")&&p.substring(("texdb/"+g+"/").length()).matches("[A-Za-z0-9_.-]+\\.(dat|toc|tmb|txt)")) return p;
++        return null;
++    }
++    private static File safe(File root,String rel)throws IOException{
++        File f=new File(root,rel); if(!f.getCanonicalPath().startsWith(root.getCanonicalPath()+File.separator))throw new IOException("Caminho inválido."); return f;
++    }
++    private static void mkdir(File f)throws IOException{if(!f.isDirectory()&&!f.mkdirs())throw new IOException("Pasta inacessível: "+f.getName());}
++    private static void move(File a,File b)throws IOException{mkdir(b.getParentFile());if(b.exists()||!a.renameTo(b))throw new IOException("Falha ao mover "+a.getName());}
++    private static void write(File file,String text)throws IOException{
++        mkdir(file.getParentFile());File tmp=new File(file.getParentFile(),file.getName()+".tmp");
++        try(FileOutputStream out=new FileOutputStream(tmp)){out.write(text.getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
++        Files.move(tmp.toPath(),file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
++    }
++    private static String read(File f)throws IOException{return new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8);}
++    private static void erase(File f)throws IOException{if(f.exists()&&!f.delete())throw new IOException("Não foi possível limpar "+f.getName());}
++    static File donor(File root,String rel)throws IOException{
++        File stage=new File(root,"mods-staged"); File f=safe(stage,PREFIX+rel);if(f.exists())return f;
++        return safe(stage,rel);
++    }
++    private static final class Pair {String target,source;Pair(String t,String s){target=t;source=s;}}
++    private static String relative(File root,File f)throws IOException{return root.getCanonicalFile().toPath().relativize(f.getCanonicalFile().toPath()).toString();}
++    private static boolean allowed(String rel){
++        if(rel.matches("data/(timecyc|colorcycle)\\.dat")||rel.matches("texdb/(gta3|gta_int|samp|player)\\.img")||rel.equals("anim/ped.ifp")||rel.equals("anim/anim.img")||rel.equals("SAMP/ped.ifp"))return true;
++        for(String g:GROUPS)if(rel.equals("texdb/rc131_"+g))return true;return false;
++    }
++    private static void add(File root,List<Pair> plan,String rel,File source)throws IOException{
++        if(!allowed(rel)||(!rel.startsWith("texdb/rc131_")&&!safe(root,rel).exists())||!source.exists())throw new IOException("Recurso inválido: "+rel);
++        plan.add(new Pair(rel,relative(root,source)));
++    }
++    private static List<Pair> readPlan(File root)throws IOException {
++        List<Pair> plan=new ArrayList<>();File p=new File(state(root),"plan");if(!p.isFile())return plan;
++        for(String line:read(p).split("\n")){if(line.isEmpty())continue;String[] v=line.split("\t",-1);
++            if(v.length!=2||!allowed(v[0])||!(v[1].startsWith("mods-staged/")||v[1].startsWith(STATE+"/prepared/")))throw new IOException("Plano de recuperação inválido.");
++            safe(root,v[0]);safe(root,v[1]);plan.add(new Pair(v[0],v[1]));}
++        return plan;
++    }
++    static synchronized void rollback(File root)throws IOException{
++        File st=state(root); List<Pair> plan=readPlan(root); Collections.reverse(plan);
++        // Remove completion marker before rollback, so process death triggers recovery.
++        erase(new File(st,"active"));
++        for(Pair p:plan){File dst=safe(root,p.target),src=safe(root,p.source),old=safe(new File(st,"backup"),p.target);
++            if(old.exists()){
++                if(dst.exists()){if(src.exists())throw new IOException("Recuperação conflituosa: "+p.target);move(dst,src);}
++                move(old,dst);
++            } else if(p.target.startsWith("texdb/rc131_")&&dst.exists()&&!src.exists()){move(dst,src);}
++        }
++        erase(new File(st,"plan"));
++    }
++    private static boolean texturePair(File data,File toc,File thumb)throws IOException{
++        if(!data.isFile()||!toc.isFile()||!thumb.isFile()||data.length()==0||thumb.length()==0||toc.length()<8||toc.length()%4!=0||toc.length()>4000000)return false;
++        try(RandomAccessFile r=new RandomAccessFile(toc,"r")){
++            long total=Integer.toUnsignedLong(Integer.reverseBytes(r.readInt()));if(total!=data.length())return false;
++            long prev=-1;while(r.getFilePointer()<r.length()){long off=Integer.toUnsignedLong(Integer.reverseBytes(r.readInt()));if(off==0xffffffffL)continue; // alias or thumbnail-only texture
++                if(off<prev||off>=total)return false;prev=off;}
++        }return true;
++    }
++    private static File bankFile(File mod,File alt,String name){
++        File p=new File(alt,"rc131_"+name);return p.isFile()?p:new File(mod,name);
++    }
++    static synchronized String activate(File root,Activity a)throws IOException{
++        File st=state(root);if(resolved(root))return read(new File(st,"report"));
++        if(new File(st,"plan").exists())rollback(root);erase(new File(st,"disabled"));
++        List<Pair> plan=new ArrayList<>();StringBuilder report=new StringBuilder();
++        for(String p:new String[]{"data/timecyc.dat","data/colorcycle.dat"}){
++            File base=safe(root,p),mod=donor(root,p);
++            if(base.isFile()&&mod.isFile()&&mod.length()>0&&mod.length()<2000000){add(root,plan,p,mod);report.append("Iluminação: ").append(p).append("\n");}
++        }
++        int banks=0;
++        for(String g:GROUPS){
++            File mod=donor(root,"texdb/"+g), alt=safe(st,"prepared/rc131_"+g);
++            if(!mod.isDirectory()&&!alt.isDirectory())continue;
++            mkdir(alt);
++            List<String> valid=new ArrayList<>();valid.add(g+".txt");int formats=0;
++            for(String fmt:new String[]{"dxt","pvr","etc","unc"}){
++                String stem=g+"."+fmt;
++                if(texturePair(bankFile(mod,alt,stem+".dat"),bankFile(mod,alt,stem+".toc"),bankFile(mod,alt,stem+".tmb"))){
++                    valid.add(stem+".dat");valid.add(stem+".toc");valid.add(stem+".tmb");formats++;
++                }else{
++                    // Hide malformed trios left from previous releases; preserve them for diagnosis.
++                    for(String ext:new String[]{".dat",".toc",".tmb"}){
++                        File old=new File(alt,"rc131_"+stem+ext),invalid=new File(alt,old.getName()+".invalid");
++                        if(old.isFile()&&!invalid.exists())move(old,invalid);
++                        else if(old.isFile())erase(old);
++                    }
++                }
++            }
++            if(formats==0)throw new IOException("Nenhum formato completo: "+g);
++            for(String f:valid){
++                File source=new File(mod,f),target=new File(alt,"rc131_"+f);
++                if(target.isFile()&&target.length()>0)continue;
++                if(!source.isFile()||source.length()==0)throw new IOException("Recurso ausente: "+f);
++                Files.copy(source.toPath(),target.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
++            }
++            add(root,plan,"texdb/rc131_"+g,alt);banks++;report.append("Banco adicional: ").append(g).append(" (").append(formats).append(" formatos)\n");
++        }
++        if(banks==0)throw new IOException("Nenhum banco de texturas encontrado.");
++        for(String p:new String[]{"anim/ped.ifp","SAMP/ped.ifp"}){
++            File b=safe(root,p),m=donor(root,p);if(!b.isFile()||!m.isFile())continue;
++            File prepared=safe(st,"prepared/"+p);mkdir(prepared.getParentFile());erase(prepared);
++            // SAMP's secondary ped block supplies only names absent from the primary mod.
++            int clips=RiseIfp.mergeFiles(b,m,p.startsWith("anim/")?donor(root,"SAMP/ped.ifp"):null,prepared);
++            add(root,plan,p,prepared);report.append(p).append(": ").append(clips).append(" animações do mod\n");
++        }
++        Map<String,String> ids=RiseArchive131.mapping(root);int models=0;
++        for(String p:new String[]{"texdb/gta3.img","texdb/samp.img","texdb/player.img","texdb/gta_int.img","anim/anim.img"}){
++            File b=safe(root,p),m=donor(root,p);if(!b.isFile())continue;
++            boolean anim=p.startsWith("anim/");List<File> sources=new ArrayList<>();sources.add(m);
++            if(!anim)for(String sp:new String[]{"texdb/gta3.img","texdb/samp.img","texdb/player.img","texdb/gta_int.img"})if(!sp.equals(p))sources.add(donor(root,sp));
++            File prepared=safe(st,"prepared/"+p);mkdir(prepared.getParentFile());erase(prepared);
++            int count=RiseArchive131.merge(b,sources,prepared,ids,p.endsWith("player.img"),anim);
++            if(count>0){add(root,plan,p,prepared);report.append(p).append(": ").append(count).append(" recursos substituídos\n");if(!anim)models+=count;}
++            else report.append(p).append(": nenhum recurso correspondente\n");
++        }
++        if(models==0)throw new IOException("Nenhum modelo de carro/skin encontrado para os IDs do cliente.");
++        report.append("Mapa, colisões e scripts externos preservados.\n");
++        write(new File(st,"report"),report.toString());
++        StringBuilder journal=new StringBuilder();for(Pair p:plan)journal.append(p.target).append('\t').append(p.source).append('\n');
++        write(new File(st,"plan"),journal.toString());
++        try{
++            for(Pair p:plan){File dst=safe(root,p.target);if(dst.exists())move(dst,safe(new File(st,"backup"),p.target));move(safe(root,p.source),dst);}
++            write(new File(st,"active"),"131r1");
++        }catch(IOException ex){rollback(root);throw ex;}
++        return report.toString();
++    }
++    static void bind(Activity a){
++        int id=a.getResources().getIdentifier("rc_mods_button","id",a.getPackageName());View v=a.findViewById(id);
++        if(v!=null)v.setOnClickListener(w->dialog(a));
++    }
++    static void dialog(Activity a){
++        File root=a.getExternalFilesDir(null);if(root==null)return;File st=state(root);
++        String desc="Nenhum mod ativo. Instalação dos recursos visuais ao jogar.";
++        if(resolved(root))desc="Mod obrigatório instalado.\n\n";
++        else desc="Instalação obrigatória ao jogar.\n\n";
++        try{File f=new File(st,"report");if(resolved(root)&&f.isFile())desc+="\n"+read(f);}catch(IOException ignored){}
++        new AlertDialog.Builder(a).setTitle("FM Mods · v1.3.1").setMessage(desc)
++          .setPositiveButton("Fechar",null).show();
++    }
++    static boolean blockPlay(Activity a){if(busy||RiseMods.isRunning()){new AlertDialog.Builder(a).setMessage("Aguarde a recuperação dos arquivos.").setPositiveButton("OK",null).show();return true;}return false;}
++}
+--- /dev/null
++++ b/src/com/risecity/mobile/RiseGraphics.java
+@@ -0,0 +1,56 @@
++package com.risecity.mobile;
++import android.app.Activity;
++import android.graphics.Point;
++import android.os.Build;
++import android.view.*;
++import java.io.*;
++import java.util.Locale;
++
++/** Apply an actual EGL backing-buffer scale before the surface is opened. */
++public final class RiseGraphics {
++    static int read(Activity a,String section,String key,int fallback){
++        File root=a.getExternalFilesDir(null);if(root==null)return fallback;
++        try(BufferedReader in=new BufferedReader(new FileReader(new File(root,"SAMP/settings.ini")))){
++            String s="",line;while((line=in.readLine())!=null){
++                line=line.trim();if(line.startsWith("[")&&line.endsWith("]")){s=line.substring(1,line.length()-1);continue;}
++                int i=line.indexOf('=');if(i>0&&s.equalsIgnoreCase(section)&&line.substring(0,i).trim().equalsIgnoreCase(key))return Integer.parseInt(line.substring(i+1).trim().split("[;#]",2)[0].trim());
++            }
++        }catch(Exception ignored){}return fallback;
++    }
++    public static void configure(Activity a,SurfaceView v){
++        try {
++            int scale=read(a,"nexion","GraphicsProfileVersion",0)<131?100:Math.max(30,Math.min(100,read(a,"nexion","RenderScale",100))); // Default to native size; lower only if explicitly selected after migration.
++            int fps=read(a,"gui","FPSLimit",60);if(read(a,"nexion","GraphicsProfileVersion",0)<131&&fps==30)fps=60;
++            Point p=new Point();a.getWindowManager().getDefaultDisplay().getRealSize(p);
++            int width=Math.max(p.x,p.y),height=Math.min(p.x,p.y);
++            int w=Math.max(320,(width*scale/100)&~1),h=Math.max(180,(height*scale/100)&~1);
++            a.getClass().getMethod("setFixedSize",int.class,int.class).invoke(a,w,h);
++            v.getHolder().setFixedSize(w,h);
++            frameRate(a,fps);
++            android.util.Log.i("RiseGraphics","Surface "+w+"x"+h+" ("+scale+"%)");
++        }catch(Exception e){android.util.Log.w("RiseGraphics","Surface configuration",e);}
++    }
++    public static int scaleX(View v,int x){
++        if(x<0||!(v instanceof SurfaceView)||v.getWidth()<=0)return x;int w=((SurfaceView)v).getHolder().getSurfaceFrame().width();return w>0?Math.round(x*w/(float)v.getWidth()):x;
++    }
++    public static int scaleY(View v,int y){
++        if(y<0||!(v instanceof SurfaceView)||v.getHeight()<=0)return y;int h=((SurfaceView)v).getHolder().getSurfaceFrame().height();return h>0?Math.round(y*h/(float)v.getHeight()):y;
++    }
++    public static void frameRate(Activity a,int fps){
++        a.runOnUiThread(()->{
++            try{
++                int limit=Math.max(30,Math.min(120,fps));Window w=a.getWindow();Display display=a.getWindowManager().getDefaultDisplay();
++                WindowManager.LayoutParams params=w.getAttributes();
++                if(Build.VERSION.SDK_INT>=23){
++                    Display.Mode current=display.getMode(),best=current;float score=Float.MAX_VALUE;
++                    for(Display.Mode m:display.getSupportedModes()){
++                        if(m.getPhysicalWidth()!=current.getPhysicalWidth()||m.getPhysicalHeight()!=current.getPhysicalHeight())continue;
++                        float refresh=m.getRefreshRate();float diff=refresh>=limit-0.5f?refresh-limit:1000+limit-refresh;
++                        if(diff<score){best=m;score=diff;}
++                    }params.preferredDisplayModeId=best.getModeId();params.preferredRefreshRate=best.getRefreshRate();
++                }else params.preferredRefreshRate=limit;
++                w.setAttributes(params);android.util.Log.i("RiseGraphics","FPS request "+limit+", display "+params.preferredRefreshRate);
++            }catch(Exception e){android.util.Log.w("RiseGraphics","Refresh rate",e);}
++        });
++    }
++}
+--- /dev/null
++++ b/src/com/risecity/mobile/RiseIfp.java
+@@ -0,0 +1,65 @@
++package com.risecity.mobile;
++import java.io.*;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.util.*;
++/** Preserve base clip order and replace clips by case-insensitive name. */
++final class RiseIfp {
++    static int n(byte[] b,int p)throws IOException{if(p<0||p+4>b.length)throw new IOException("IFP truncado.");return (b[p]&255)|((b[p+1]&255)<<8)|((b[p+2]&255)<<16)|((b[p+3]&255)<<24);}
++    static String name(byte[] b,int p,int length)throws IOException{if(p<0||p+length>b.length)throw new IOException("Nome IFP inválido.");int e=p;while(e<p+length&&b[e]!=0)e++;return new String(b,p,e-p,StandardCharsets.US_ASCII).trim().toLowerCase(Locale.ROOT);}
++    static void w(ByteArrayOutputStream o,int N){o.write(N);o.write(N>>8);o.write(N>>16);o.write(N>>24);}
++    static class Pack {byte[] header;String type,block;LinkedHashMap<String,byte[]> clips=new LinkedHashMap<>();}
++    static Pack parse(byte[] b)throws IOException{
++        if(b.length<36||b.length>100000000)throw new IOException("IFP inválido.");
++        Pack a=new Pack();a.type=new String(b,0,4,StandardCharsets.US_ASCII);
++        if(a.type.equals("ANPK"))return parseK(b,a);
++        if(!a.type.equals("ANP2")&&!a.type.equals("ANP3"))throw new IOException("Formato IFP não ANP2/ANP3: "+a.type);
++        a.header=Arrays.copyOf(b,32);a.block=name(b,8,24);int count=n(b,32),p=36;
++        if(count<1||count>20000)throw new IOException("Quantidade IFP inválida.");
++        for(int i=0;i<count;i++){
++            int start=p;String clip=name(b,p,24);int bones=n(b,p+24);p+=a.type.equals("ANP3")?36:28;
++            if(bones<0||bones>512)throw new IOException("Sequências IFP inválidas.");
++            for(int j=0;j<bones;j++){
++                int typ=n(b,p+24),frames=n(b,p+28);int frame=typ==1?20:typ==2?32:typ==3?10:typ==4?16:0;
++                if(frame==0||frames<0||frames>100000||p+36L+frame*(long)frames>b.length)throw new IOException("Frames IFP inválidos.");
++                p+=36+frame*frames;
++            }
++            if(p>b.length||clip.isEmpty())throw new IOException("Clip IFP inválido.");
++            a.clips.putIfAbsent(clip,Arrays.copyOfRange(b,start,p));
++        }return a;
++    }
++    static int chunkEnd(byte[] b,int p,String tag)throws IOException{
++        if(p<0||p+8>b.length||!new String(b,p,4,StandardCharsets.US_ASCII).equals(tag))throw new IOException("Chunk IFP inválido: "+tag);
++        int size=n(b,p+4);long end=p+8L+((size+3L)&~3L);if(size<0||end>b.length)throw new IOException("Chunk IFP truncado.");return (int)end;
++    }
++    static Pack parseK(byte[] b,Pack a)throws IOException{
++        int p=chunkEnd(b,8,"INFO"),count=n(b,16);if(count<1||count>20000||p<21)throw new IOException("INFO IFP inválido.");
++        a.block=name(b,20,p-20);a.header=Arrays.copyOf(b,p);
++        for(int i=0;i<count;i++){int start=p,ne=chunkEnd(b,p,"NAME");String clip=name(b,p+8,n(b,p+4));p=chunkEnd(b,ne,"DGAN");if(clip.isEmpty())throw new IOException("Nome de animação inválido.");a.clips.putIfAbsent(clip,Arrays.copyOfRange(b,start,p));}
++        return a;
++    }
++    static byte[] convert(byte[] clip,String from,String to)throws IOException{
++        if(from.equals(to))return clip;
++        if(from.equals("ANPK")||to.equals("ANPK"))throw new IOException("Formatos de animação ANPK/ANP3 incompatíveis.");
++        ByteArrayOutputStream o=new ByteArrayOutputStream(clip.length+8);o.write(clip,0,28);
++        if(to.equals("ANP3")){
++            int bones=n(clip,24),p=28,frameBytes=0;boolean packed=false;
++            for(int j=0;j<bones;j++){int type=n(clip,p+24),cnt=n(clip,p+28),size=type==1?20:type==2?32:type==3?10:16;frameBytes+=cnt*size;packed|=type>=3;p+=36+cnt*size;}
++            w(o,frameBytes);w(o,packed?1:0);o.write(clip,28,clip.length-28);
++        }else o.write(clip,36,clip.length-36);
++        return o.toByteArray();
++    }
++    static byte[] merge(byte[] original,byte[] mod,byte[] extra)throws IOException{
++        Pack b=parse(original),m=parse(mod);if(!b.block.equals(m.block))throw new IOException("Blocos IFP diferentes: "+b.block+"/"+m.block);
++        Pack x=null;if(extra!=null){x=parse(extra);if(!x.block.equals(b.block))x=null;}
++        LinkedHashMap<String,byte[]> records=new LinkedHashMap<>(b.clips);
++        if(x!=null)for(Map.Entry<String,byte[]> e:x.clips.entrySet())if(records.containsKey(e.getKey())&&!m.clips.containsKey(e.getKey()))records.put(e.getKey(),convert(e.getValue(),x.type,b.type));
++        for(Map.Entry<String,byte[]> e:m.clips.entrySet())if(records.containsKey(e.getKey()))records.put(e.getKey(),convert(e.getValue(),m.type,b.type));
++        ByteArrayOutputStream body=new ByteArrayOutputStream();
++        if(b.type.equals("ANPK")){body.write(b.header,8,8);w(body,records.size());body.write(b.header,20,b.header.length-20);}else{body.write(b.header,8,24);w(body,records.size());}for(byte[] v:records.values())body.write(v);
++        ByteArrayOutputStream out=new ByteArrayOutputStream();out.write(b.header,0,4);w(out,body.size());body.writeTo(out);return out.toByteArray();
++    }
++    static int mergeFiles(File b,File m,File x,File out)throws IOException{
++        byte[] a=Files.readAllBytes(b.toPath()),d=Files.readAllBytes(m.toPath());byte[] data=merge(a,d,x!=null&&x.isFile()?Files.readAllBytes(x.toPath()):null);Files.write(out.toPath(),data);int count=0;Pack base=parse(a);for(String key:parse(d).clips.keySet())if(base.clips.containsKey(key))count++;return count;
++    }
++}
+--- /dev/null
++++ b/src/com/risecity/mobile/RiseLegacy130.java
+@@ -0,0 +1,192 @@
++package com.risecity.mobile;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.view.View;
++import java.io.*;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.util.*;
++
++/** Only data assets. A journal and original files survive an interrupted update. */
++public final class RiseLegacy130 {
++    static final String STATE=".rise-visual-130", DEFER="deferred_130";
++    static final String PREFIX="FM Mods 1.4/data/com.risecity.mobile/files/";
++    private static final String[] GROUPS={"gta3","gta_int","txd","player","playerhi"};
++    static volatile boolean busy=false;
++    static File state(File root){return new File(root,STATE);}
++    static boolean resolved(File root){return new File(state(root),"active").isFile()||new File(state(root),"disabled").isFile();}
++    static boolean pending(File root){return new File(state(root),"plan").exists()&&!new File(state(root),"active").exists();}
++    static String visualPath(String path){
++        String p=path.startsWith(PREFIX)?path.substring(PREFIX.length()):path;
++        if(p.equals("data/timecyc.dat")||p.equals("data/colorcycle.dat")||p.equals("texdb/gta3.img")||p.equals("anim/ped.ifp")||p.equals("anim/anim.img")||p.equals("SAMP/ped.ifp"))return p;
++        for(String g:GROUPS) if(p.startsWith("texdb/"+g+"/")&&p.substring(("texdb/"+g+"/").length()).matches("[A-Za-z0-9_.-]+\\.(dat|toc|tmb|txt)")) return p;
++        return null;
++    }
++    private static File safe(File root,String rel)throws IOException{
++        File f=new File(root,rel); if(!f.getCanonicalPath().startsWith(root.getCanonicalPath()+File.separator))throw new IOException("Caminho inválido."); return f;
++    }
++    private static void mkdir(File f)throws IOException{if(!f.isDirectory()&&!f.mkdirs())throw new IOException("Pasta inacessível: "+f.getName());}
++    private static void move(File a,File b)throws IOException{mkdir(b.getParentFile());if(b.exists()||!a.renameTo(b))throw new IOException("Falha ao mover "+a.getName());}
++    private static void write(File file,String text)throws IOException{
++        mkdir(file.getParentFile());File tmp=new File(file.getParentFile(),file.getName()+".tmp");
++        try(FileOutputStream out=new FileOutputStream(tmp)){out.write(text.getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
++        Files.move(tmp.toPath(),file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
++    }
++    private static String read(File f)throws IOException{return new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8);}
++    private static void erase(File f)throws IOException{if(f.exists()&&!f.delete())throw new IOException("Não foi possível limpar "+f.getName());}
++    private static File donor(File root,String rel)throws IOException{
++        File stage=new File(root,"mods-staged"); File f=safe(stage,PREFIX+rel);if(f.exists())return f;
++        return safe(stage,rel);
++    }
++    private static final class Pair {String target,source;Pair(String t,String s){target=t;source=s;}}
++    private static String relative(File root,File f)throws IOException{return root.getCanonicalFile().toPath().relativize(f.getCanonicalFile().toPath()).toString();}
++    private static boolean allowed(String rel){
++        if(rel.equals("data/timecyc.dat")||rel.equals("data/colorcycle.dat")||rel.equals("texdb/gta3.img")||rel.equals("anim/ped.ifp")||rel.equals("anim/anim.img")||rel.equals("SAMP/ped.ifp"))return true;
++        for(String g:GROUPS)if(rel.equals("texdb/"+g))return true;return false;
++    }
++    private static void add(File root,List<Pair> plan,String rel,File source)throws IOException{
++        if(!allowed(rel)||!safe(root,rel).exists()||!source.exists())throw new IOException("Recurso inválido: "+rel);
++        plan.add(new Pair(rel,relative(root,source)));
++    }
++    private static List<Pair> readPlan(File root)throws IOException {
++        List<Pair> plan=new ArrayList<>();File p=new File(state(root),"plan");if(!p.isFile())return plan;
++        for(String line:read(p).split("\n")){if(line.isEmpty())continue;String[] v=line.split("\t",-1);
++            if(v.length!=2||!allowed(v[0])||!(v[1].startsWith("mods-staged/")||v[1].startsWith(STATE+"/prepared/")))throw new IOException("Plano de recuperação inválido.");
++            safe(root,v[0]);safe(root,v[1]);plan.add(new Pair(v[0],v[1]));}
++        return plan;
++    }
++    static synchronized void rollback(File root)throws IOException{
++        File st=state(root); List<Pair> plan=readPlan(root); Collections.reverse(plan);
++        // Remove completion marker before rollback, so process death triggers recovery.
++        erase(new File(st,"active"));
++        for(Pair p:plan){File dst=safe(root,p.target),src=safe(root,p.source),old=safe(new File(st,"backup"),p.target);
++            if(old.exists()){
++                if(dst.exists()){if(src.exists())throw new IOException("Recuperação conflituosa: "+p.target);move(dst,src);}
++                move(old,dst);
++            }
++        }
++        erase(new File(st,"plan"));
++    }
++    private static List<Integer> numericShape(File f)throws IOException{
++        if(!f.isFile()||f.length()==0||f.length()>2_000_000)return Collections.emptyList();
++        List<Integer> rows=new ArrayList<>();
++        for(String line:read(f).split("\r?\n")){
++            line=line.split("//",2)[0].trim();if(line.isEmpty()||line.startsWith("#")||line.startsWith(";"))continue;
++            String[] cols=line.split("[,\\s]+");
++            for(String c:cols){try{if(!Double.isFinite(Double.parseDouble(c)))return Collections.emptyList();}catch(NumberFormatException e){return Collections.emptyList();}}
++            rows.add(cols.length);
++        }return rows;
++    }
++    private static boolean textCompatible(File a,File b)throws IOException{List<Integer> first=numericShape(a);return !first.isEmpty()&&first.equals(numericShape(b));}
++    private static boolean ifpCompatible(File a,File b)throws IOException{
++        if(!a.isFile()||!b.isFile()||a.length()<12||b.length()<12||b.length()>100_000_000)return false;
++        try(RandomAccessFile x=new RandomAccessFile(a,"r");RandomAccessFile y=new RandomAccessFile(b,"r")){
++            int m=x.readInt();return m==y.readInt()&&(m==0x414e504b||m==0x414e5033);
++        }
++    }
++    private static boolean textureCompatible(File base,File mod)throws IOException{
++        if(!base.isDirectory()||!mod.isDirectory())return false;
++        File[] list=base.listFiles();if(list==null||list.length==0)return false;
++        int packs=0;
++        for(File original:list){
++            if(!original.isFile())return false;String name=original.getName();
++            if(!name.matches("[A-Za-z0-9_.-]+\\.(dat|toc|tmb|txt)"))return false;
++            File f=new File(mod,name);if(!f.isFile()||f.length()==0)return false;
++            if(name.endsWith(".txt")){
++                if(original.length()>8_000_000||f.length()>8_000_000)return false;
++                // Require all stock texture names in the replacement index; allow added textures.
++                Set<String> old=tokens(read(original)), newer=tokens(read(f));
++                if(old.isEmpty()||!newer.containsAll(old))return false;
++            }
++            if(name.endsWith(".toc")){String stem=name.substring(0,name.length()-4);
++                if(!new File(mod,stem+".dat").isFile()||!new File(mod,stem+".tmb").isFile())return false;packs++;}
++        }
++        File[] files=mod.listFiles();if(files==null)return false;
++        for(File f:files)if(!f.isFile()||!f.getName().matches("[A-Za-z0-9_.-]+\\.(dat|toc|tmb|txt)")||f.length()==0)return false;
++        return packs>0;
++    }
++    private static Set<String> tokens(String input){
++        Set<String> s=new HashSet<>();for(String line:input.split("\r?\n")){
++            line=line.trim();if(line.isEmpty()||line.startsWith("#")||line.startsWith("//"))continue;
++            String name=line.split("[,\\s]+",2)[0].toLowerCase(Locale.ROOT);
++            if(name.matches("[a-z_][a-z0-9_.-]*"))s.add(name);
++        }return s;
++    }
++    private static Set<String> modelNames(File root)throws IOException{
++        Set<String> names=new HashSet<>();
++        for(String path:new String[]{"SAMP/vehicles.ide","SAMP/peds.ide","data/vehicles.ide","data/peds.ide"}){
++            File f=safe(root,path);if(!f.isFile()||f.length()>4_000_000)continue;boolean vehicle=path.contains("vehicles");
++            for(String line:read(f).split("\r?\n")){
++                String[] c=line.split("//",2)[0].split(",");if(c.length<3)continue;
++                try{int id=Integer.parseInt(c[0].trim());if(vehicle?(id<400||id>611):(id<0||id>311))continue;}catch(NumberFormatException e){continue;}
++                String model=c[1].trim().toLowerCase(Locale.ROOT);
++                if(model.matches("[a-z0-9_]+"))names.add(model+".dff");
++                // Model IDs and map TXDs remain stock; textures are loaded via matching texture databases.
++            }
++        }
++        return names;
++    }
++    static synchronized String activate(File root,Activity a)throws IOException{
++        File st=state(root);if(new File(st,"active").isFile())return read(new File(st,"report"));
++        if(pending(root))rollback(root);erase(new File(st,"disabled"));
++        List<Pair> plan=new ArrayList<>();StringBuilder report=new StringBuilder();
++        for(String p:new String[]{"data/timecyc.dat","data/colorcycle.dat"}){
++            File base=safe(root,p),mod=donor(root,p);
++            if(textCompatible(base,mod)){add(root,plan,p,mod);report.append("Iluminação: ").append(p).append("\n");}
++            else report.append("Mantido original: ").append(p).append("\n");
++        }
++        for(String g:GROUPS){String p="texdb/"+g;File mod=donor(root,p);
++            if(textureCompatible(safe(root,p),mod)){add(root,plan,p,mod);report.append("Texturas: ").append(g).append("\n");}
++            else report.append("Texturas originais: ").append(g).append(" (índice/formato não confirmado)\n");
++        }
++        for(String p:new String[]{"anim/ped.ifp","SAMP/ped.ifp"}){
++            File m=donor(root,p);if(ifpCompatible(safe(root,p),m)){add(root,plan,p,m);report.append("Animações: ").append(p).append("\n");}
++        }
++        for(String p:new String[]{"texdb/gta3.img","anim/anim.img"}){
++            File base=safe(root,p), mod=donor(root,p), prepared=safe(st,"prepared/"+p);mkdir(prepared.getParentFile());erase(prepared);
++            if(!base.isFile()||!mod.isFile()){report.append("IMG original: ").append(p).append("\n");continue;}
++            if(root.getUsableSpace()<base.length()+mod.length()+134217728L){report.append("IMG original: espaço insuficiente para ").append(p).append("\n");continue;}
++            try {
++                int count=RiseImg.merge(base,mod,prepared,p.startsWith("anim/")?null:modelNames(root));
++                if(count>0){add(root,plan,p,prepared);report.append(p).append(": ").append(count).append(" modelos/animações substituídos\n");}
++                else {erase(prepared);report.append("IMG original: nenhum item compatível em ").append(p).append("\n");}
++            }catch(IOException ex){erase(prepared);report.append("IMG original: ").append(p).append(" (").append(ex.getMessage()).append(")\n");}
++        }
++        report.append("Mapa, colisões, arquivos do servidor e scripts externos preservados.\n");
++        write(new File(st,"report"),report.toString());
++        if(plan.isEmpty())throw new IOException("Nenhum recurso passou na validação de compatibilidade. Consulte Mods.");
++        StringBuilder journal=new StringBuilder();for(Pair p:plan)journal.append(p.target).append('\t').append(p.source).append('\n');
++        write(new File(st,"plan"),journal.toString());
++        try{
++            for(Pair p:plan){File dst=safe(root,p.target);move(dst,safe(new File(st,"backup"),p.target));move(safe(root,p.source),dst);}
++            write(new File(st,"active"),"130");
++        }catch(IOException ex){rollback(root);throw ex;}
++        return report.toString();
++    }
++    static void bind(Activity a){
++        int id=a.getResources().getIdentifier("rc_mods_button","id",a.getPackageName());View v=a.findViewById(id);
++        if(v!=null)v.setOnClickListener(w->dialog(a));
++    }
++    static void dialog(Activity a){
++        File root=a.getExternalFilesDir(null);if(root==null)return;File st=state(root);
++        String desc="Nenhum mod ativo. Instalação seletiva ao jogar.";
++        if(new File(st,"active").isFile())desc="Mod visual ativo.\n\n";
++        else if(new File(st,"disabled").isFile())desc="Mod visual desativado.\n\n";
++        try{File f=new File(st,"report");if(f.isFile())desc+="\n"+read(f);}catch(IOException ignored){}
++        new AlertDialog.Builder(a).setTitle("FM Mods · Experimental").setMessage(desc)
++          .setPositiveButton("Ativar / tentar novamente",(d,w)->change(a,root,true))
++          .setNegativeButton("Desativar mods",(d,w)->change(a,root,false)).setNeutralButton("Fechar",null).show();
++    }
++    static boolean blockPlay(Activity a){if(busy||RiseMods.isRunning()){new AlertDialog.Builder(a).setMessage("Aguarde a recuperação dos arquivos.").setPositiveButton("OK",null).show();return true;}return false;}
++    private static void change(Activity a,File root,boolean enable){
++        if(busy||RiseMods.isRunning())return;busy=true;
++        new Thread(()->{try{
++            if(!enable||pending(root))rollback(root);
++            if(enable)erase(new File(state(root),"disabled"));else write(new File(state(root),"disabled"),"130");
++            a.getSharedPreferences("rise_mods",0).edit().putBoolean(DEFER,!enable).commit();
++            a.runOnUiThread(()->new AlertDialog.Builder(a).setMessage(enable?"Mods serão conferidos na próxima vez que jogar.":"Arquivos originais restaurados.").setPositiveButton("OK",null).show());
++        }catch(Exception e){a.runOnUiThread(()->new AlertDialog.Builder(a).setTitle("Recuperação incompleta").setMessage(e.getMessage()).setPositiveButton("OK",null).show());}
++        finally{busy=false;}},"rise-mod-recovery").start();
++    }
++}
+--- a/src/com/risecity/mobile/RiseMods.java
++++ b/src/com/risecity/mobile/RiseMods.java
+@@ -17,18 +17,17 @@
+     private static final String URL_STRING="https://github.com/risecityrp/risecity/releases/download/cache-v1.0/cache_risecity.zip";
+     private static final String HASH="0b28eb462500c9e3e5ea3c4ce5099d6c08a415b3cdc58d07a32b58080d9b1dbc";
+     private static final long MAX_ZIP=2500000000L, MAX_OUTPUT=8000000000L, RESERVE=128L*1024*1024;
+-    private static final String MARKER=".rise-mods-"+HASH;
++    private static final String MARKER=".rise-recovery-131r-"+HASH;
+     private static volatile boolean running;
+     static boolean isRunning(){return running;}
+     private static File root(Activity a){return a.getExternalFilesDir(null);}
+     public static boolean needsStage(Activity a){
+         File r=root(a);
+-        return r!=null&&(RiseVisualMods.pending(r)||(!RiseVisualMods.resolved(r)
+-            &&!a.getSharedPreferences("rise_mods",0).getBoolean(RiseVisualMods.DEFER,false)));
++        return r!=null&&(!RiseVisualMods.resolved(r));
+     }
+     public static boolean startIfBaseReady(Activity a){
+         File r=root(a);
+-        if(r!=null&&RiseVisualMods.pending(r)){start(a);return true;}
++        if(r!=null&&(RiseVisualMods.pending(r)||RiseLegacy130.pending(r))){start(a);return true;}
+         if(r==null||!new File(r,"fteam.txt").isFile()||new File(r,"texdb/gta3.img").length()<1000000L||!needsStage(a))return false;
+         start(a);return true;
+     }
+@@ -37,7 +36,9 @@
+         running=true;
+         new Thread(()->{
+             try { File root=root(a); if(root==null)throw new IOException("Armazenamento indisponível.");
+-                if(RiseVisualMods.pending(root))RiseVisualMods.rollback(root);
++                if(new File(RiseVisualMods.state(root),"plan").isFile()&&!RiseVisualMods.resolved(root))RiseVisualMods.rollback(root);
++                if(new File(RiseBrokenLegacy.state(root),"plan").isFile())RiseBrokenLegacy.rollback(root);
++                if(RiseLegacy130.resolved(root)||RiseLegacy130.pending(root))RiseLegacy130.rollback(root);
+                 install(a); progress(a,"Preparando recursos visuais","Preservando o mapa e colisões",0,0);
+                 RiseVisualMods.activate(root,a); running=false; a.runOnUiThread(()->complete(a)); }
+             catch(Exception e){
+@@ -57,13 +58,9 @@
+             new AlertDialog.Builder(a).setTitle("Recuperação necessária").setMessage("Não foi possível restaurar os arquivos originais. Tente novamente.").setPositiveButton("Tentar novamente",(d,w)->start(a)).setCancelable(false).show();return;
+         }
+         new AlertDialog.Builder(a).setTitle("Mods não instalados")
+-         .setMessage("A base do jogo está pronta. "+(e.getMessage()==null?"Não foi possível instalar os mods.":e.getMessage())
+-             +"\n\nVocê pode tentar novamente ou testar o jogo sem mods nesta versão.")
++         .setMessage("A instalação não foi concluída. "+(e.getMessage()==null?"Consulte o log.":e.getMessage())+"\nOs originais foram preservados.")
+          .setPositiveButton("Tentar novamente",(d,w)->start(a))
+-         .setNegativeButton("Jogar sem mods",(d,w)->{
+-             a.getSharedPreferences("rise_mods",0).edit().putBoolean(RiseVisualMods.DEFER,true).apply();
+-             complete(a);
+-         }).setCancelable(false).show();
++         .setCancelable(false).show();
+     }
+     private static void progress(Activity a,String stage,String detail,long done,long total){
+         try{
+@@ -104,32 +101,37 @@
+         if(!download.isFile()||!validHash(a,download,false))download(a,r,download);
+         if(!validHash(a,download,true)){download.delete();throw new IOException("SHA-256 dos mods inválido. Baixe novamente.");}
+         try(ZipFile zip=new ZipFile(download)){
+-            long total=0; int entries=0; HashSet<String> names=new HashSet<>();
++            long total=0;
++            Map<String,ZipEntry> selected=new LinkedHashMap<>();
+             Enumeration<? extends ZipEntry> scan=zip.entries();
+             while(scan.hasMoreElements()){
+-                ZipEntry en=scan.nextElement();
+-                String path=map(en.getName());
+-                if(en.isDirectory()||RiseVisualMods.visualPath(path)==null)continue;
+-                if(!names.add(path.toLowerCase(Locale.ROOT)))throw new IOException("Caminho duplicado no pacote de mods.");
+-                if(!en.isDirectory()){
+-                    if(en.getSize()<0||en.getSize()>MAX_OUTPUT-total)throw new IOException("Tamanho descompactado inválido.");
+-                    total+=en.getSize(); entries++;
++                ZipEntry en=scan.nextElement(); if(en.isDirectory())continue;
++                String path=map(en.getName()), rel=RiseVisualMods.visualPath(path);
++                if(rel==null)continue;
++                ZipEntry previous=selected.get(rel);
++                if(previous!=null){
++                    boolean newPreferred=path.startsWith(RiseVisualMods.PREFIX);
++                    boolean oldPreferred=map(previous.getName()).startsWith(RiseVisualMods.PREFIX);
++                    if(newPreferred==oldPreferred)throw new IOException("Recurso duplicado: "+rel);
++                    if(!newPreferred)continue;
+                 }
+-                if(names.size()>20000)throw new IOException("Quantidade de arquivos inválida.");
+-            }
+-            if(entries==0||total==0)throw new IOException("Pacote de mods vazio.");
++                selected.put(rel,en);
++            }
++            for(ZipEntry en:selected.values()){
++                if(en.getSize()<=0||en.getSize()>MAX_OUTPUT-total)throw new IOException("Tamanho descompactado inválido.");
++                total+=en.getSize();
++            }
++            if(selected.isEmpty()||total==0)throw new IOException("Pacote de mods vazio.");
+             free(r,total); mkdir(stage);
+-            long done=0,last=0; byte[] buf=new byte[262144]; Enumeration<? extends ZipEntry> es=zip.entries();
++            long done=0,last=0; byte[] buf=new byte[262144];
+             TransferEstimate est=new TransferEstimate(SystemClock.elapsedRealtime(),0);
+             String canonical=stage.getCanonicalPath()+File.separator;
+-            while(es.hasMoreElements()){
+-                ZipEntry en=es.nextElement(); String path=map(en.getName()); if(en.isDirectory()||RiseVisualMods.visualPath(path)==null)continue;
+-                File file=new File(stage,path);
++            for(Map.Entry<String,ZipEntry> item:selected.entrySet()){
++                ZipEntry en=item.getValue(); File file=new File(stage,item.getKey());
+                 if(!file.getCanonicalPath().startsWith(canonical))throw new IOException("Caminho de mod inválido.");
+-                if(en.isDirectory()){mkdir(file);continue;}
+                 mkdir(file.getParentFile());
+                 CRC32 crc=new CRC32(); long count=0;
+-                try(InputStream in=zip.getInputStream(en);OutputStream out=new BufferedOutputStream(new FileOutputStream(file))){
++                try(InputStream in=zip.getInputStream(en);FileOutputStream raw=new FileOutputStream(file);OutputStream out=new BufferedOutputStream(raw)){
+                     int n;
+                     while((n=in.read(buf))!=-1){
+                         if(n>en.getSize()-count||n>total-done)throw new IOException("Limite de extração excedido.");
+@@ -137,8 +139,9 @@
+                         long now=SystemClock.elapsedRealtime();
+                         if(now-last>=500){progress(a,"Instalando mods",eta(done,total,est),done,total);last=now;}
+                     }
++                    out.flush();raw.getFD().sync();
+                 }
+-                if(count!=en.getSize()||crc.getValue()!=en.getCrc())throw new IOException("Arquivo de mod corrompido.");
++                if(count!=en.getSize()||crc.getValue()!=en.getCrc())throw new IOException("Arquivo de mod corrompido: "+item.getKey());
+             }
+             if(done!=total)throw new IOException("Extração incompleta.");
+             try(FileOutputStream out=new FileOutputStream(new File(stage,MARKER))){out.write(HASH.getBytes("UTF-8"));}
+@@ -183,13 +186,15 @@
+         if(from>0)conn.setRequestProperty("Range","bytes="+from+"-");
+         try{
+             int status=conn.getResponseCode();
+-            if(status==416&&from>0){f.delete();throw new IOException("Download parcial expirado. Tente novamente.");}
++            if(status==416&&from>0){conn.disconnect();if(!f.delete())throw new IOException("Download parcial expirado.");download(a,root,f);return;}
+             if(status!=200&&status!=206)throw new IOException("GitHub respondeu HTTP "+status+".");
+             if(!"https".equals(conn.getURL().getProtocol()))throw new IOException("Redirecionamento inseguro.");
+-            if(status==200)from=0;
++            if(status==200){from=0;if(f.exists()&&!f.delete())throw new IOException("Não foi possível reiniciar o download.");}
+             if(status==206){
+                 String cr=conn.getHeaderField("Content-Range");
+-                if(cr==null||!cr.startsWith("bytes "+from+"-"))throw new IOException("Resposta parcial inválida.");
++                java.util.regex.Matcher m=java.util.regex.Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matcher(cr==null?"":cr);
++                if(!m.matches()||Long.parseLong(m.group(1))!=from||Long.parseLong(m.group(2))+1!=Long.parseLong(m.group(3)))
++                    throw new IOException("Resposta parcial incompleta. Tente novamente.");
+             }
+             long len=conn.getContentLengthLong();
+             if(len<=0||len>MAX_ZIP-from)throw new IOException("Tamanho do download inválido.");
+--- a/src/com/risecity/mobile/RiseUpdates.java
++++ b/src/com/risecity/mobile/RiseUpdates.java
+@@ -51,6 +51,7 @@
+             if(item==null||item.optBoolean("draft",true)||item.optBoolean("prerelease",true))continue;
+             String tag=item.optString("tag_name","");
+             ReleaseVersion version=ReleaseVersion.parse(tag);
++            if(version!=null&&version.major==1&&version.minor==3&&version.patch>=2&&version.patch<=4)continue;
+             if(!tag.startsWith("v")||version==null||version.compareTo(installed)<=0||(best!=null&&version.compareTo(best.version)<=0))continue;
+             JSONArray assets=item.optJSONArray("assets"); if(assets==null)continue;
+             for(int j=0;j<assets.length();j++){
+--- a/src/com/risecity/mobile/RiseVisualMods.java
++++ b/src/com/risecity/mobile/RiseVisualMods.java
+@@ -10,16 +10,16 @@
+ 
+ /** Only data assets. A journal and original files survive an interrupted update. */
+ public final class RiseVisualMods {
+-    static final String STATE=".rise-visual-130", DEFER="deferred_130";
++    static final String STATE=".rise-visual-131-recovery", DEFER="deferred_131";
+     static final String PREFIX="FM Mods 1.4/data/com.risecity.mobile/files/";
+-    private static final String[] GROUPS={"gta3","gta_int","txd","player","playerhi"};
++    private static final String[] GROUPS={"gta3","gta_int","txd","player","playerhi","samp","mobile","menu"};
+     static volatile boolean busy=false;
+     static File state(File root){return new File(root,STATE);}
+-    static boolean resolved(File root){return new File(state(root),"active").isFile()||new File(state(root),"disabled").isFile();}
++    static boolean resolved(File root){try{return "131r1".equals(read(new File(state(root),"active")));}catch(IOException e){return false;}}
+     static boolean pending(File root){return new File(state(root),"plan").exists()&&!new File(state(root),"active").exists();}
+     static String visualPath(String path){
+         String p=path.startsWith(PREFIX)?path.substring(PREFIX.length()):path;
+-        if(p.equals("data/timecyc.dat")||p.equals("data/colorcycle.dat")||p.equals("texdb/gta3.img")||p.equals("anim/ped.ifp")||p.equals("anim/anim.img")||p.equals("SAMP/ped.ifp"))return p;
++        if(p.matches("data/(timecyc|colorcycle)\\.dat")||p.matches("(data|SAMP)/(peds|vehicles)\\.ide")||p.matches("texdb/(gta3|gta_int|samp|player)\\.img")||p.equals("anim/ped.ifp")||p.equals("anim/anim.img")||p.equals("SAMP/ped.ifp"))return p;
+         for(String g:GROUPS) if(p.startsWith("texdb/"+g+"/")&&p.substring(("texdb/"+g+"/").length()).matches("[A-Za-z0-9_.-]+\\.(dat|toc|tmb|txt)")) return p;
+         return null;
+     }
+@@ -35,18 +35,18 @@
+     }
+     private static String read(File f)throws IOException{return new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8);}
+     private static void erase(File f)throws IOException{if(f.exists()&&!f.delete())throw new IOException("Não foi possível limpar "+f.getName());}
+-    private static File donor(File root,String rel)throws IOException{
++    static File donor(File root,String rel)throws IOException{
+         File stage=new File(root,"mods-staged"); File f=safe(stage,PREFIX+rel);if(f.exists())return f;
+         return safe(stage,rel);
+     }
+     private static final class Pair {String target,source;Pair(String t,String s){target=t;source=s;}}
+     private static String relative(File root,File f)throws IOException{return root.getCanonicalFile().toPath().relativize(f.getCanonicalFile().toPath()).toString();}
+     private static boolean allowed(String rel){
+-        if(rel.equals("data/timecyc.dat")||rel.equals("data/colorcycle.dat")||rel.equals("texdb/gta3.img")||rel.equals("anim/ped.ifp")||rel.equals("anim/anim.img")||rel.equals("SAMP/ped.ifp"))return true;
+-        for(String g:GROUPS)if(rel.equals("texdb/"+g))return true;return false;
++        if(rel.matches("data/(timecyc|colorcycle)\\.dat")||rel.matches("texdb/(gta3|gta_int|samp|player)\\.img")||rel.equals("anim/ped.ifp")||rel.equals("anim/anim.img")||rel.equals("SAMP/ped.ifp"))return true;
++        for(String g:GROUPS)if(rel.equals("texdb/rc131_"+g))return true;return false;
+     }
+     private static void add(File root,List<Pair> plan,String rel,File source)throws IOException{
+-        if(!allowed(rel)||!safe(root,rel).exists()||!source.exists())throw new IOException("Recurso inválido: "+rel);
++        if(!allowed(rel)||(!rel.startsWith("texdb/rc131_")&&!safe(root,rel).exists())||!source.exists())throw new IOException("Recurso inválido: "+rel);
+         plan.add(new Pair(rel,relative(root,source)));
+     }
+     private static List<Pair> readPlan(File root)throws IOException {
+@@ -64,103 +64,83 @@
+             if(old.exists()){
+                 if(dst.exists()){if(src.exists())throw new IOException("Recuperação conflituosa: "+p.target);move(dst,src);}
+                 move(old,dst);
+-            }
++            } else if(p.target.startsWith("texdb/rc131_")&&dst.exists()&&!src.exists()){move(dst,src);}
+         }
+         erase(new File(st,"plan"));
+     }
+-    private static List<Integer> numericShape(File f)throws IOException{
+-        if(!f.isFile()||f.length()==0||f.length()>2_000_000)return Collections.emptyList();
+-        List<Integer> rows=new ArrayList<>();
+-        for(String line:read(f).split("\r?\n")){
+-            line=line.split("//",2)[0].trim();if(line.isEmpty()||line.startsWith("#")||line.startsWith(";"))continue;
+-            String[] cols=line.split("[,\\s]+");
+-            for(String c:cols){try{if(!Double.isFinite(Double.parseDouble(c)))return Collections.emptyList();}catch(NumberFormatException e){return Collections.emptyList();}}
+-            rows.add(cols.length);
+-        }return rows;
++    private static boolean texturePair(File data,File toc,File thumb)throws IOException{
++        if(!data.isFile()||!toc.isFile()||!thumb.isFile()||data.length()==0||thumb.length()==0||toc.length()<8||toc.length()%4!=0||toc.length()>4000000)return false;
++        try(RandomAccessFile r=new RandomAccessFile(toc,"r")){
++            long total=Integer.toUnsignedLong(Integer.reverseBytes(r.readInt()));if(total!=data.length())return false;
++            long prev=-1;while(r.getFilePointer()<r.length()){long off=Integer.toUnsignedLong(Integer.reverseBytes(r.readInt()));if(off==0xffffffffL)continue; // alias or thumbnail-only texture
++                if(off<prev||off>=total)return false;prev=off;}
++        }return true;
+     }
+-    private static boolean textCompatible(File a,File b)throws IOException{List<Integer> first=numericShape(a);return !first.isEmpty()&&first.equals(numericShape(b));}
+-    private static boolean ifpCompatible(File a,File b)throws IOException{
+-        if(!a.isFile()||!b.isFile()||a.length()<12||b.length()<12||b.length()>100_000_000)return false;
+-        try(RandomAccessFile x=new RandomAccessFile(a,"r");RandomAccessFile y=new RandomAccessFile(b,"r")){
+-            int m=x.readInt();return m==y.readInt()&&(m==0x414e504b||m==0x414e5033);
+-        }
+-    }
+-    private static boolean textureCompatible(File base,File mod)throws IOException{
+-        if(!base.isDirectory()||!mod.isDirectory())return false;
+-        File[] list=base.listFiles();if(list==null||list.length==0)return false;
+-        int packs=0;
+-        for(File original:list){
+-            if(!original.isFile())return false;String name=original.getName();
+-            if(!name.matches("[A-Za-z0-9_.-]+\\.(dat|toc|tmb|txt)"))return false;
+-            File f=new File(mod,name);if(!f.isFile()||f.length()==0)return false;
+-            if(name.endsWith(".txt")){
+-                if(original.length()>8_000_000||f.length()>8_000_000)return false;
+-                // Require all stock texture names in the replacement index; allow added textures.
+-                Set<String> old=tokens(read(original)), newer=tokens(read(f));
+-                if(old.isEmpty()||!newer.containsAll(old))return false;
+-            }
+-            if(name.endsWith(".toc")){String stem=name.substring(0,name.length()-4);
+-                if(!new File(mod,stem+".dat").isFile()||!new File(mod,stem+".tmb").isFile())return false;packs++;}
+-        }
+-        File[] files=mod.listFiles();if(files==null)return false;
+-        for(File f:files)if(!f.isFile()||!f.getName().matches("[A-Za-z0-9_.-]+\\.(dat|toc|tmb|txt)")||f.length()==0)return false;
+-        return packs>0;
+-    }
+-    private static Set<String> tokens(String input){
+-        Set<String> s=new HashSet<>();for(String line:input.split("\r?\n")){
+-            line=line.trim();if(line.isEmpty()||line.startsWith("#")||line.startsWith("//"))continue;
+-            String name=line.split("[,\\s]+",2)[0].toLowerCase(Locale.ROOT);
+-            if(name.matches("[a-z_][a-z0-9_.-]*"))s.add(name);
+-        }return s;
+-    }
+-    private static Set<String> modelNames(File root)throws IOException{
+-        Set<String> names=new HashSet<>();
+-        for(String path:new String[]{"SAMP/vehicles.ide","SAMP/peds.ide","data/vehicles.ide","data/peds.ide"}){
+-            File f=safe(root,path);if(!f.isFile()||f.length()>4_000_000)continue;boolean vehicle=path.contains("vehicles");
+-            for(String line:read(f).split("\r?\n")){
+-                String[] c=line.split("//",2)[0].split(",");if(c.length<3)continue;
+-                try{int id=Integer.parseInt(c[0].trim());if(vehicle?(id<400||id>611):(id<0||id>311))continue;}catch(NumberFormatException e){continue;}
+-                String model=c[1].trim().toLowerCase(Locale.ROOT);
+-                if(model.matches("[a-z0-9_]+"))names.add(model+".dff");
+-                // Model IDs and map TXDs remain stock; textures are loaded via matching texture databases.
+-            }
+-        }
+-        return names;
++    private static File bankFile(File mod,File alt,String name){
++        File p=new File(alt,"rc131_"+name);return p.isFile()?p:new File(mod,name);
+     }
+     static synchronized String activate(File root,Activity a)throws IOException{
+-        File st=state(root);if(new File(st,"active").isFile())return read(new File(st,"report"));
+-        if(pending(root))rollback(root);erase(new File(st,"disabled"));
++        File st=state(root);if(resolved(root))return read(new File(st,"report"));
++        if(new File(st,"plan").exists())rollback(root);erase(new File(st,"disabled"));
+         List<Pair> plan=new ArrayList<>();StringBuilder report=new StringBuilder();
+         for(String p:new String[]{"data/timecyc.dat","data/colorcycle.dat"}){
+             File base=safe(root,p),mod=donor(root,p);
+-            if(textCompatible(base,mod)){add(root,plan,p,mod);report.append("Iluminação: ").append(p).append("\n");}
+-            else report.append("Mantido original: ").append(p).append("\n");
++            if(base.isFile()&&mod.isFile()&&mod.length()>0&&mod.length()<2000000){add(root,plan,p,mod);report.append("Iluminação: ").append(p).append("\n");}
+         }
+-        for(String g:GROUPS){String p="texdb/"+g;File mod=donor(root,p);
+-            if(textureCompatible(safe(root,p),mod)){add(root,plan,p,mod);report.append("Texturas: ").append(g).append("\n");}
+-            else report.append("Texturas originais: ").append(g).append(" (índice/formato não confirmado)\n");
++        int banks=0;
++        for(String g:GROUPS){
++            File mod=donor(root,"texdb/"+g), alt=safe(st,"prepared/rc131_"+g);
++            if(!mod.isDirectory()&&!alt.isDirectory())continue;
++            mkdir(alt);
++            List<String> valid=new ArrayList<>();valid.add(g+".txt");int formats=0;
++            for(String fmt:new String[]{"dxt","pvr","etc","unc"}){
++                String stem=g+"."+fmt;
++                if(texturePair(bankFile(mod,alt,stem+".dat"),bankFile(mod,alt,stem+".toc"),bankFile(mod,alt,stem+".tmb"))){
++                    valid.add(stem+".dat");valid.add(stem+".toc");valid.add(stem+".tmb");formats++;
++                }else{
++                    // Hide malformed trios left from previous releases; preserve them for diagnosis.
++                    for(String ext:new String[]{".dat",".toc",".tmb"}){
++                        File old=new File(alt,"rc131_"+stem+ext),invalid=new File(alt,old.getName()+".invalid");
++                        if(old.isFile()&&!invalid.exists())move(old,invalid);
++                        else if(old.isFile())erase(old);
++                    }
++                }
++            }
++            if(formats==0)throw new IOException("Nenhum formato completo: "+g);
++            for(String f:valid){
++                File source=new File(mod,f),target=new File(alt,"rc131_"+f);
++                if(target.isFile()&&target.length()>0)continue;
++                if(!source.isFile()||source.length()==0)throw new IOException("Recurso ausente: "+f);
++                move(source,target);
++            }
++            add(root,plan,"texdb/rc131_"+g,alt);banks++;report.append("Banco adicional: ").append(g).append(" (").append(formats).append(" formatos)\n");
+         }
++        if(banks==0)throw new IOException("Nenhum banco de texturas encontrado.");
+         for(String p:new String[]{"anim/ped.ifp","SAMP/ped.ifp"}){
+-            File m=donor(root,p);if(ifpCompatible(safe(root,p),m)){add(root,plan,p,m);report.append("Animações: ").append(p).append("\n");}
++            File b=safe(root,p),m=donor(root,p);if(!b.isFile()||!m.isFile())continue;
++            File prepared=safe(st,"prepared/"+p);mkdir(prepared.getParentFile());erase(prepared);
++            // SAMP's secondary ped block supplies only names absent from the primary mod.
++            int clips=RiseIfp.mergeFiles(b,m,p.startsWith("anim/")?donor(root,"SAMP/ped.ifp"):null,prepared);
++            add(root,plan,p,prepared);report.append(p).append(": ").append(clips).append(" animações do mod\n");
+         }
+-        for(String p:new String[]{"texdb/gta3.img","anim/anim.img"}){
+-            File base=safe(root,p), mod=donor(root,p), prepared=safe(st,"prepared/"+p);mkdir(prepared.getParentFile());erase(prepared);
+-            if(!base.isFile()||!mod.isFile()){report.append("IMG original: ").append(p).append("\n");continue;}
+-            if(root.getUsableSpace()<base.length()+mod.length()+134217728L){report.append("IMG original: espaço insuficiente para ").append(p).append("\n");continue;}
+-            try {
+-                int count=RiseImg.merge(base,mod,prepared,p.startsWith("anim/")?null:modelNames(root));
+-                if(count>0){add(root,plan,p,prepared);report.append(p).append(": ").append(count).append(" modelos/animações substituídos\n");}
+-                else {erase(prepared);report.append("IMG original: nenhum item compatível em ").append(p).append("\n");}
+-            }catch(IOException ex){erase(prepared);report.append("IMG original: ").append(p).append(" (").append(ex.getMessage()).append(")\n");}
++        Map<String,String> ids=RiseArchive131.mapping(root);int models=0;
++        for(String p:new String[]{"texdb/gta3.img","texdb/samp.img","texdb/player.img","texdb/gta_int.img","anim/anim.img"}){
++            File b=safe(root,p),m=donor(root,p);if(!b.isFile())continue;
++            boolean anim=p.startsWith("anim/");List<File> sources=new ArrayList<>();sources.add(m);
++            if(!anim)for(String sp:new String[]{"texdb/gta3.img","texdb/samp.img","texdb/player.img","texdb/gta_int.img"})if(!sp.equals(p))sources.add(donor(root,sp));
++            File prepared=safe(st,"prepared/"+p);mkdir(prepared.getParentFile());erase(prepared);
++            int count=RiseArchive131.merge(b,sources,prepared,ids,p.endsWith("player.img"),anim);
++            if(count>0){add(root,plan,p,prepared);report.append(p).append(": ").append(count).append(" recursos substituídos\n");if(!anim)models+=count;}
++            else report.append(p).append(": nenhum recurso correspondente\n");
+         }
+-        report.append("Mapa, colisões, arquivos do servidor e scripts externos preservados.\n");
++        if(models==0)throw new IOException("Nenhum modelo de carro/skin encontrado para os IDs do cliente.");
++        report.append("Posicionamento do mapa, colisões e scripts externos preservados.\n");
+         write(new File(st,"report"),report.toString());
+-        if(plan.isEmpty())throw new IOException("Nenhum recurso passou na validação de compatibilidade. Consulte Mods.");
+         StringBuilder journal=new StringBuilder();for(Pair p:plan)journal.append(p.target).append('\t').append(p.source).append('\n');
+         write(new File(st,"plan"),journal.toString());
+         try{
+-            for(Pair p:plan){File dst=safe(root,p.target);move(dst,safe(new File(st,"backup"),p.target));move(safe(root,p.source),dst);}
+-            write(new File(st,"active"),"130");
++            for(Pair p:plan){File dst=safe(root,p.target);if(dst.exists())move(dst,safe(new File(st,"backup"),p.target));move(safe(root,p.source),dst);}
++            write(new File(st,"active"),"131r1");
+         }catch(IOException ex){rollback(root);throw ex;}
+         return report.toString();
+     }
+@@ -170,23 +150,12 @@
+     }
+     static void dialog(Activity a){
+         File root=a.getExternalFilesDir(null);if(root==null)return;File st=state(root);
+-        String desc="Nenhum mod ativo. Instalação seletiva ao jogar.";
+-        if(new File(st,"active").isFile())desc="Mod visual ativo.\n\n";
+-        else if(new File(st,"disabled").isFile())desc="Mod visual desativado.\n\n";
+-        try{File f=new File(st,"report");if(f.isFile())desc+="\n"+read(f);}catch(IOException ignored){}
+-        new AlertDialog.Builder(a).setTitle("FM Mods · Experimental").setMessage(desc)
+-          .setPositiveButton("Ativar / tentar novamente",(d,w)->change(a,root,true))
+-          .setNegativeButton("Desativar mods",(d,w)->change(a,root,false)).setNeutralButton("Fechar",null).show();
++        String desc="Nenhum mod ativo. Instalação dos recursos visuais ao jogar.";
++        if(resolved(root))desc="Mod obrigatório instalado.\n\n";
++        else desc="Instalação obrigatória ao jogar.\n\n";
++        try{File f=new File(st,"report");if(resolved(root)&&f.isFile())desc+="\n"+read(f);}catch(IOException ignored){}
++        new AlertDialog.Builder(a).setTitle("FM Mods · v1.3.1").setMessage(desc)
++          .setPositiveButton("Fechar",null).show();
+     }
+     static boolean blockPlay(Activity a){if(busy||RiseMods.isRunning()){new AlertDialog.Builder(a).setMessage("Aguarde a recuperação dos arquivos.").setPositiveButton("OK",null).show();return true;}return false;}
+-    private static void change(Activity a,File root,boolean enable){
+-        if(busy||RiseMods.isRunning())return;busy=true;
+-        new Thread(()->{try{
+-            if(!enable||pending(root))rollback(root);
+-            if(enable)erase(new File(state(root),"disabled"));else write(new File(state(root),"disabled"),"130");
+-            a.getSharedPreferences("rise_mods",0).edit().putBoolean(DEFER,!enable).commit();
+-            a.runOnUiThread(()->new AlertDialog.Builder(a).setMessage(enable?"Mods serão conferidos na próxima vez que jogar.":"Arquivos originais restaurados.").setPositiveButton("OK",null).show());
+-        }catch(Exception e){a.runOnUiThread(()->new AlertDialog.Builder(a).setTitle("Recuperação incompleta").setMessage(e.getMessage()).setPositiveButton("OK",null).show());}
+-        finally{busy=false;}},"rise-mod-recovery").start();
+-    }
+ }
+--- /dev/null
++++ b/tests/IntegrationTest.java
+@@ -0,0 +1,39 @@
++package com.risecity.mobile;
++import java.io.*;
++import java.nio.file.*;
++import java.util.*;
++public class IntegrationTest {
++ static void check(boolean v,String s){if(!v)throw new AssertionError(s);}
++ static byte[] anim(String[] names,int[] vals)throws Exception{
++    ByteArrayOutputStream body=new ByteArrayOutputStream();body.write(Arrays.copyOf("ped".getBytes(),24));RiseIfp.w(body,names.length);
++    for(int i=0;i<names.length;i++){body.write(Arrays.copyOf(names[i].getBytes(),24));RiseIfp.w(body,1);RiseIfp.w(body,10);RiseIfp.w(body,1);body.write(new byte[24]);RiseIfp.w(body,3);RiseIfp.w(body,1);RiseIfp.w(body,1);byte[] f=new byte[10];f[0]=(byte)vals[i];body.write(f);}
++    ByteArrayOutputStream o=new ByteArrayOutputStream();o.write("ANP3".getBytes());RiseIfp.w(o,body.size());body.writeTo(o);return o.toByteArray();
++ }
++ static void img(File f,String[] names,int[] vals)throws Exception{
++   try(RandomAccessFile a=new RandomAccessFile(f,"rw")){a.writeBytes("VER2");a.writeInt(Integer.reverseBytes(names.length));for(int i=0;i<names.length;i++){a.writeInt(Integer.reverseBytes(i+1));a.writeShort(Short.reverseBytes((short)2));a.writeShort(Short.reverseBytes((short)1));a.write(Arrays.copyOf(names[i].getBytes(),24));}for(int i=0;i<names.length;i++){a.seek((i+1)*2048);byte[] data=new byte[2048];data[0]=(byte)vals[i];a.write(data);}}
++ }
++ public static void main(String[] args)throws Exception{
++   byte[] base=anim(new String[]{"run","walk","punch"},new int[]{1,2,3}), mod=anim(new String[]{"punch","run"},new int[]{9,8}), extra=anim(new String[]{"run","walk"},new int[]{5,7});
++   RiseIfp.Pack merged=RiseIfp.parse(RiseIfp.merge(base,mod,extra));check(new ArrayList<>(merged.clips.keySet()).equals(Arrays.asList("run","walk","punch")),"animation order");check(merged.clips.get("run")[72]==8&&merged.clips.get("walk")[72]==7&&merged.clips.get("punch")[72]==9,"mod priority");
++   RiseIfp.Pack missing=RiseIfp.parse(RiseIfp.merge(base,mod,null));check(missing.clips.get("walk")[72]==2,"base fallback");
++   File tmp=Files.createTempDirectory("rise131-test").toFile(),b=new File(tmp,"base.img"),d=new File(tmp,"mod.img"),o=new File(tmp,"out.img");img(b,new String[]{"car.dff","ped.dff","road.dff","road.col","cj_firebin_(l0).dff","kb_planter+bush.dff"},new int[]{1,2,3,4,5,6});img(d,new String[]{"othercar.dff","ped.dff","road.dff","road.col","cj_firebin_(l0).dff","kb_planter+bush.dff"},new int[]{8,9,10,11,12,13});
++   Map<String,String> allowed=new HashMap<>();allowed.put("car.dff","othercar.dff");allowed.put("ped.dff","ped.dff");
++   check(RiseArchive131.merge(b,Arrays.asList(d),o,allowed,false,false)==5,"model count");
++   long next=2048;for(RiseArchive131.Rec rec:RiseArchive131.records(o)){check(rec.off==next,"physical directory order");next+=rec.size;}check(next==o.length(),"compact IMG length");Map<String,RiseArchive131.Rec> r=RiseArchive131.read(o);check(RiseArchive131.content(r.get("car.dff"))[0]==8,"car mapping");check(RiseArchive131.content(r.get("ped.dff"))[0]==9,"skin");check(RiseArchive131.content(r.get("cj_firebin_(l0).dff"))[0]==12&&RiseArchive131.content(r.get("kb_planter+bush.dff"))[0]==13,"special names replaced");check(RiseArchive131.content(r.get("road.dff"))[0]==10&&RiseArchive131.content(r.get("road.col"))[0]==4,"visual replacement / collision unchanged");
++   check(RiseVisualMods.visualPath(RiseVisualMods.PREFIX+"texdb/samp/samp.etc.dat")!=null,"samp texture");check(RiseVisualMods.visualPath(RiseVisualMods.PREFIX+"audio/STREAMS/AA")==null,"audio excluded");
++   check(RiseVisualMods.visualPath(RiseVisualMods.PREFIX+"texdb/SAMPCOL.img")==null,"collision excluded");
++   for(String arg:args){
++     File src=new File(arg);byte[] dir=Files.readAllBytes(src.toPath());
++     long end=2048;
++     java.nio.ByteBuffer raw=java.nio.ByteBuffer.wrap(dir).order(java.nio.ByteOrder.LITTLE_ENDIAN);
++     int count=raw.getInt(4);
++     for(int i=0;i<count;i++){int pos=8+i*32;long off=Integer.toUnsignedLong(raw.getInt(pos));int stream=Short.toUnsignedInt(raw.getShort(pos+4)),archive=Short.toUnsignedInt(raw.getShort(pos+6));end=Math.max(end,(off+(archive==0?stream:archive))*2048);}
++     File f=new File(tmp,src.getName()+".sparse");try(RandomAccessFile rf=new RandomAccessFile(f,"rw")){rf.write(dir);rf.setLength(end);}
++     Map<String,RiseArchive131.Rec> table=RiseArchive131.read(f);
++     long valid=table.values().stream().filter(v->v.valid).count();
++     check(valid==table.size(),"invalid entry in "+src.getName());System.out.println("PASS: "+src.getName()+": "+valid+" unique directory entries");
++     f.delete();
++   }
++   System.out.println("PASS: mod animation priority + base fallback; model ID mapping; visuals replaced / collision preserved; content allowlist.");
++ }
++}
+--- /dev/null
++++ b/tests/MigrationTest.java
+@@ -0,0 +1,33 @@
++package com.risecity.mobile;
++import java.io.*;import java.nio.file.*;import java.util.*;
++public class MigrationTest {
++ static void ck(boolean x,String msg){if(!x)throw new AssertionError(msg);}
++ static void put(File r,String path,String contents)throws Exception{File f=new File(r,path);f.getParentFile().mkdirs();Files.write(f.toPath(),contents.getBytes("UTF-8"));}
++ static String get(File r,String p)throws Exception{return new String(Files.readAllBytes(new File(r,p).toPath()),"UTF-8");}
++ public static void main(String[] args)throws Exception{
++ File r=Files.createTempDirectory("rise134-migration").toFile();
++ String st=RiseBrokenLegacy.STATE;
++ put(r,st+"/active","131");put(r,st+"/plan","texdb/gta3.img\t"+st+"/prepared/texdb/gta3.img\ntexdb/rc131_gta3\t"+st+"/prepared/rc131_gta3\n");
++ put(r,st+"/backup/texdb/gta3.img","base");put(r,"texdb/gta3.img","broken");put(r,"texdb/rc131_gta3/rc131_gta3.txt","texture");
++ ck(!RiseVisualMods.resolved(r),"old version must migrate");
++ RiseBrokenLegacy.rollback(r);
++ ck(get(r,"texdb/gta3.img").equals("base"),"base restored");ck(get(r,st+"/prepared/texdb/gta3.img").equals("broken"),"old mod recovered");ck(get(r,st+"/prepared/rc131_gta3/rc131_gta3.txt").equals("texture"),"bank recovered");
++ ck(!RiseVisualMods.pending(r)&&!RiseVisualMods.resolved(r),"must reinstall");
++ put(r,st+"/disabled","131");ck(!RiseVisualMods.resolved(r),"disabled no longer accepted");
++ put(r,RiseVisualMods.STATE+"/active","131r1");ck(RiseVisualMods.resolved(r),"new version recognized");
++ java.lang.reflect.Method m=RiseVisualMods.class.getDeclaredMethod("texturePair",File.class,File.class,File.class);m.setAccessible(true);
++ int good=0,bad=0;
++ try(java.util.stream.Stream<Path> paths=Files.walk(Paths.get(args[0]))){
++  for(Path p:(Iterable<Path>)paths.filter(x->x.toString().endsWith(".toc"))::iterator){
++   if(p.toString().endsWith(".360.toc"))continue;
++   File data=new File(r,"sparse.dat"),thumb=new File(r,"thumb.tmb");put(r,"thumb.tmb","x");
++   try(RandomAccessFile t=new RandomAccessFile(p.toFile(),"r");RandomAccessFile d=new RandomAccessFile(data,"rw")){d.setLength(Integer.toUnsignedLong(Integer.reverseBytes(t.readInt())));}
++   boolean ok=(Boolean)m.invoke(null,data,p.toFile(),thumb);
++   if(p.toString().endsWith("samp.unc.toc")){ck(!ok,"malformed samp unc must be rejected");bad++;}
++   else {ck(ok,"real TOC rejected: "+p);good++;}
++   data.delete();
++  }
++ }
++ System.out.println("PASS: old mod rollback, mandatory migration, "+good+" real texture indexes, "+bad+" malformed rejected");
++ }
++}
+--- /dev/null
++++ b/tests/RealAnimTest.java
+@@ -0,0 +1,17 @@
++package com.risecity.mobile;
++import java.io.*;import java.util.*;import java.nio.file.*;
++public class RealAnimTest {
++ public static void main(String[] args)throws Exception {
++ File root=new File(args[0]);
++ File base=new File(root,"base_anim_ped.ifp"),mod=new File(root,"mod_files_anim_ped.ifp"),extra=new File(root,"mod_files_SAMP_ped.ifp");
++ for(File f:Arrays.asList(base,mod,extra)){RiseIfp.Pack p=RiseIfp.parse(Files.readAllBytes(f.toPath()));System.out.println(f.getName()+" "+p.type+" "+p.block+" "+p.clips.size());}
++ File f=new File(root,"merged_test_ped.ifp");System.out.println("ped clips replaced "+RiseIfp.mergeFiles(base,mod,extra,f));RiseIfp.parse(Files.readAllBytes(f.toPath()));f.delete();
++ File b=new File(root,"base_anim_anim.img"),m=new File(root,"mod_files_anim_anim.img"),o=new File(root,"merged_test_anim.img");
++ Map<String,RiseArchive131.Rec> bs=RiseArchive131.read(b),ms=RiseArchive131.read(m);
++ int total=0,fail=0;
++ for(String k:bs.keySet()){if(!k.endsWith(".ifp")||!ms.containsKey(k))continue;try{RiseIfp.parse(RiseIfp.merge(RiseArchive131.content(bs.get(k)),RiseArchive131.content(ms.get(k)),null));total++;}catch(Exception e){System.out.println("FAIL "+k+" "+e.getMessage());fail++;}}
++ System.out.println("IFPs successfully merged "+total+", failures "+fail);
++ if(fail>0)throw new IOException("real animation test failures");
++ System.out.println("IMG merge "+RiseArchive131.merge(b,Arrays.asList(m),o,Collections.emptyMap(),false,true));o.delete();
++ }
++}
+--- a/native/game/Streaming.cpp
++++ b/native/game/Streaming.cpp
+@@ -389,8 +389,6 @@
+         if (ped && ped->IsAdded()) {
+             const auto& pos = ped->GetPosition();
+             // The original streaming update requests nearby world models and LODs.
+-            AddModelsToRequestList(&pos, 0);
+-            if (CGame::currArea == 0) AddLodsToRequestList(&pos, 0);
+             CColStore::AddCollisionNeededAtPosn(&pos);
+             CIplStore::AddIplsNeededAtPosn(&pos);
+             // These request nearby sectors; no synchronous ensure/purge on every frame.
+--- a/native/game/Textures/TextureDatabaseRuntime.cpp
++++ b/native/game/Textures/TextureDatabaseRuntime.cpp
+@@ -84,7 +84,7 @@
+     void RegisterWithOverlay(DB* base){
+         originalRegister(base);
+         auto* o=findOverlay(base);
+-        if(!o||o->registered||o->loading||!fileExists(std::string(g_pszStorage)+".rise-visual-131/active"))return;
++        if(!o||o->registered||o->loading||!fileExists(std::string(g_pszStorage)+".rise-visual-131-recovery/active"))return;
+         if(!o->db){
+             TextureDatabaseFormat chosen=base->loadedFormat;
+             auto suffix=[](TextureDatabaseFormat f)->const char* {
+@@ -92,7 +92,9 @@
+             };
+             std::string path=std::string(g_pszStorage)+"texdb/"+o->alt+"/"+o->alt;
+             auto available=[&](TextureDatabaseFormat f){const char* fmt=suffix(f);return fmt&&fileExists(path+".txt")&&fileExists(path+"."+fmt+".dat")&&fileExists(path+"."+fmt+".toc")&&fileExists(path+"."+fmt+".tmb");};
+-            if(!available(chosen)){for(auto f:{DF_ETC,DF_DXT,DF_PVR,DF_UNC})if(available(f)){chosen=f;break;}}
++            // DXT is the actual encoding of the FM banks even when other suffixes exist.
++            if(available(DF_DXT))chosen=DF_DXT;
++            else if(!available(chosen)){for(auto f:{DF_PVR,DF_ETC,DF_UNC})if(available(f)){chosen=f;break;}}
+             if(!available(chosen)){FLog("Rise Mods: no valid bank %s",o->base);return;}
+             o->loading=true;
+             o->db=DB::GetDatabase(o->alt);
+--- a/native/settings.cpp
++++ b/native/settings.cpp
+@@ -246,7 +246,7 @@
+     m_Settings.iNexionMobileSettings[7] = 0;
+     }
+     if (reader.GetInteger("nexion", "GraphicsProfileVersion", 0) < 131 && m_Settings.iFPSCount == 30) m_Settings.iFPSCount = 60;
+-    if (reader.GetInteger("nexion", "GraphicsProfileVersion", 0) < 134) {
++    if (reader.GetInteger("nexion", "GraphicsProfileVersion", 0) < 131) {
+         m_Settings.iNexionRenderScale = 100;
+         m_Settings.iNexionMobileSettings[1] = 100;
+     }
+@@ -278,7 +278,7 @@
+     ini.SetLongValue("gui", "FPSLimit", ClampSetting(m_Settings.iFPSCount, 30, 120, 60), nullptr, true);
+     ini.SetBoolValue("gui", "fps", m_Settings.iFPSCounter, nullptr, true);
+ 
+-    ini.SetLongValue("nexion", "GraphicsProfileVersion", 134, nullptr, true);
++    ini.SetLongValue("nexion", "GraphicsProfileVersion", 131, nullptr, true);
+     ini.SetLongValue("nexion", "AspectRatio", ClampSetting(m_Settings.iNexionAspectRatio, 0, 4, 0), nullptr, true);
+     ini.SetLongValue("nexion", "RenderScale", ClampPercent(m_Settings.iNexionRenderScale, 100), nullptr, true);
+     ini.SetLongValue("nexion", "DrawDistance", ClampPercent(m_Settings.iNexionDrawDistance, 30), nullptr, true);
