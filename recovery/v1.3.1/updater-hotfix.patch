@@ -1,0 +1,67 @@
+--- update-fix/RiseUpdates.java	2026-12-24 22:57:28.020611509 -0300
++++ src/com/risecity/mobile/RiseUpdates.java	2026-12-24 22:57:28.037501565 -0300
+@@ -82,32 +82,17 @@
+             }
+             ReleaseVersion current=ReleaseVersion.parse(installed(c).versionName);
+             Release newest=pick(new JSONArray(out.toString("UTF-8")),ReleaseVersion.parse("0.0.0"));
+-            if(current==null||newest==null||newest.version.compareTo(current)<0)
++            if(current==null||newest==null)
+                 throw new IOException("Não foi possível confirmar a versão atual.");
+             if(newest.version.compareTo(current)>0){verifiedAt=-1;return newest;}
+             return null;
+         }finally{conn.disconnect();}
+     }
+-    static boolean mandatoryBase(Context c){
+-        try {
+-            PackageInfo p=installed(c);
+-            return PACKAGE.equals(p.packageName) && ("1.3.0".equals(p.versionName) && code(p)==130);
+-        } catch (PackageManager.NameNotFoundException e) { return true; }
+-    }
+-    private static long lastRequiredOpen=-10000;
++    // Recovery build: optional update checks only. A release or API outage must
++    // never block launch; the Android package/signature/hash checks still apply to downloads.
++    static boolean mandatoryBase(Context c){return false;}
+     public static boolean requireBeforePlay(Activity a) {
+-        if(RiseVisualMods.blockPlay(a))return true;
+-        if(!mandatoryBase(a)||isCurrentVerified())return false;
+-        if(a.isFinishing()||a.isDestroyed())return true;
+-        long now=SystemClock.elapsedRealtime();
+-        if(now-lastRequiredOpen>=750){
+-            lastRequiredOpen=now;
+-            Intent intent=new Intent(a,RiseUpdateActivity.class);
+-            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+-            intent.putExtra("rise_required_check",true);
+-            a.startActivity(intent);
+-        }
+-        return true;
++        return RiseVisualMods.blockPlay(a);
+     }
+     public static void onLauncherReady(Activity a){
+         if(a.isFinishing()||a.isDestroyed())return;
+--- update-fix/RiseUpdateActivity.java	2026-12-24 22:57:28.020665180 -0300
++++ src/com/risecity/mobile/RiseUpdateActivity.java	2026-12-24 22:57:28.037695989 -0300
+@@ -28,7 +28,11 @@
+         TextView t=new TextView(this);t.setText(value);t.setTextSize(sp);t.setTextColor(color);t.setGravity(Gravity.CENTER);return t;
+     }
+     @Override public void onCreate(Bundle state){
+-        super.onCreate(state);mandatory=RiseUpdates.mandatoryBase(this);requiredEntry=getIntent().getBooleanExtra("rise_required_check",false);CacheIntegrity.immersive(this);
++        super.onCreate(state);mandatory=RiseUpdates.mandatoryBase(this);requiredEntry=getIntent().getBooleanExtra("rise_required_check",false);
++        // A stale mandatory-update intent can survive an Android in-place upgrade.
++        // Dismiss it locally rather than opening a blocking screen again.
++        if(requiredEntry&&!mandatory){RiseUpdates.markCurrentVerified();finish();return;}
++        CacheIntegrity.immersive(this);
+         FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.rgb(22,17,14));
+         ImageView bg=new ImageView(this);bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+         int coast=getResources().getIdentifier("rc_brand_coast","drawable",getPackageName());if(coast!=0)bg.setImageResource(coast);
+@@ -64,7 +68,10 @@
+                     release=r; header.setText(mandatory?"Atualização obrigatória":"Rise City "+r.tag);detail.setText((mandatory?"Atualize para "+r.tag+" para continuar jogando. • ":"Atualização disponível • ")+RiseUpdates.formatMb(r.size));progress.setProgress(0);
+                     action.setText("Baixar atualização");action.setEnabled(true);action.setOnClickListener(v->download());
+                 });
+-            }catch(Exception e){showError("Não foi possível verificar a atualização.");}
++            }catch(Exception e){
++                android.util.Log.w("RiseUpdates","Falha na consulta opcional",e);
++                showError("Não foi possível verificar a atualização. Você pode voltar e jogar.");
++            }
+         },"Rise-check-update").start();
+     }
+     private void showError(String message){
