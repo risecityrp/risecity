@@ -34,16 +34,20 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, os, subprocess, tempfile, zipfile, zlib
           from pathlib import Path, PurePosixPath
-          from urllib.parse import urlparse, unquote, quote
+          from urllib.parse import urlparse, unquote
 
           repo = os.environ["GH_REPO"]
 
           def gh(*args):
               return subprocess.check_output(["gh", *args], text=True)
 
-          def asset(tag, name):
-              release = json.loads(gh("api", f"repos/{repo}/releases/tags/{quote(tag, safe='')}"))
-              matches = [a for a in release["assets"] if a["name"] == name and a["state"] == "uploaded"]
+          def releases():
+              rows = gh("api", "--paginate", f"repos/{repo}/releases?per_page=100", "--jq", ".[] | @json")
+              return {release["tag_name"]: release for release in map(json.loads, rows.splitlines())}
+
+          def asset(catalog, tag, name):
+              release = catalog.get(tag, {})
+              matches = [a for a in release.get("assets", []) if a["name"] == name and a["state"] == "uploaded"]
               if len(matches) != 1:
                   raise RuntimeError(f"Parte ausente ou incompleta: {tag}/{name}")
               return matches[0]
@@ -78,11 +82,12 @@ jobs:
               parts = manifest["parts"]
               if manifest.get("complete") is not True or len(parts) != 21:
                   raise RuntimeError("Manifesto inicial precisa estar completo e conter 21 partes.")
+              catalog = releases()
               snapshot = {}
               changed = 0
               for p in parts:
                   tag, name = target(p)
-                  a = asset(tag, name)
+                  a = asset(catalog, tag, name)
                   snapshot[(tag, name)] = fingerprint(a)
                   digest = a.get("digest") or ""
                   if not digest.startswith("sha256:"):
@@ -129,8 +134,9 @@ jobs:
               if not changed:
                   print("Tudo atualizado. Manifesto preservado.")
               else:
+                  catalog = releases()
                   for (tag, name), expected in snapshot.items():
-                      if fingerprint(asset(tag, name)) != expected:
+                      if fingerprint(asset(catalog, tag, name)) != expected:
                           raise RuntimeError(f"Asset mudou durante a execução: {name}. Execute novamente.")
                   path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
                   gh("release", "upload", "cache-manifest", str(path), "--clobber")

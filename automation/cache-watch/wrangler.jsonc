@@ -1,0 +1,12 @@
+{
+  "name": "risecity-cache-watch",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-29",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": {
+    "bindings": [{ "name": "CACHE_WATCHER", "class_name": "CacheWatcher" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CacheWatcher"] }]
+}
