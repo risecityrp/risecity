@@ -1,1 +1,130 @@
+name: Atualizar manifesto Rise City
 
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: risecity-cache-manifest
+  cancel-in-progress: false
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verificar partes e atualizar manifesto
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, tempfile, zipfile, zlib
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlparse, unquote, quote
+
+          repo = os.environ["GH_REPO"]
+
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True)
+
+          def asset(tag, name):
+              release = json.loads(gh("api", f"repos/{repo}/releases/tags/{quote(tag, safe='')}"))
+              matches = [a for a in release["assets"] if a["name"] == name and a["state"] == "uploaded"]
+              if len(matches) != 1:
+                  raise RuntimeError(f"Parte ausente ou incompleta: {tag}/{name}")
+              return matches[0]
+
+          def fingerprint(a):
+              return (a["id"], a["size"], a.get("digest"))
+
+          def hashes(stream):
+              h = hashlib.sha256()
+              size = crc = 0
+              while chunk := stream.read(1024 * 1024):
+                  h.update(chunk)
+                  size += len(chunk)
+                  crc = zlib.crc32(chunk, crc)
+              return size, h.hexdigest(), f"{crc:08x}"
+
+          def target(p):
+              u = urlparse(p["url"])
+              prefix = f"/{repo}/releases/download/"
+              if u.hostname != "github.com" or not u.path.startswith(prefix):
+                  raise RuntimeError(f"URL inesperada: {p['url']}")
+              tag, name = map(unquote, u.path[len(prefix):].split("/", 1))
+              if not name or "/" in name or "\\" in name or name in (".", ".."):
+                  raise RuntimeError("Nome de asset inválido")
+              return tag, name
+
+          with tempfile.TemporaryDirectory() as tmp:
+              work = Path(tmp)
+              gh("release", "download", "cache-manifest", "--pattern", "manifest.json", "--dir", tmp)
+              path = work / "manifest.json"
+              manifest = json.loads(path.read_text())
+              parts = manifest["parts"]
+              if manifest.get("complete") is not True or len(parts) != 21:
+                  raise RuntimeError("Manifesto inicial precisa estar completo e conter 21 partes.")
+              snapshot = {}
+              changed = 0
+              for p in parts:
+                  tag, name = target(p)
+                  a = asset(tag, name)
+                  snapshot[(tag, name)] = fingerprint(a)
+                  digest = a.get("digest") or ""
+                  if not digest.startswith("sha256:"):
+                      raise RuntimeError(f"GitHub não informou SHA-256 para {name}.")
+                  sha = digest.split(":", 1)[1]
+                  if p.get("sha256") == sha and p.get("size") == a["size"]:
+                      print(f"Sem alteração: {name}", flush=True)
+                      continue
+                  print(f"Recalculando: {name}", flush=True)
+                  dest = work / "part"
+                  gh("release", "download", tag, "--pattern", name, "--output", str(dest))
+                  with dest.open("rb") as f:
+                      size, actual, crc = hashes(f)
+                  if (size, actual) != (a["size"], sha):
+                      raise RuntimeError(f"Integridade inválida: {name}")
+                  old = {f["path"]: f for f in p["files"]}
+                  if p["type"] == "zip":
+                      with zipfile.ZipFile(dest) as z:
+                          infos = [i for i in z.infolist() if not i.is_dir()]
+                          names = [i.filename for i in infos]
+                          if len(names) != len(set(names)) or not names:
+                              raise RuntimeError(f"ZIP vazio ou com caminhos duplicados: {name}")
+                          for n in names:
+                              if n.startswith("/") or "\\" in n or ".." in PurePosixPath(n).parts:
+                                  raise RuntimeError(f"Caminho inválido: {n}")
+                          if old and not set(names).intersection(old):
+                              raise RuntimeError(f"Estrutura interna mudou completamente: {name}")
+                          files = []
+                          for info in infos:
+                              with z.open(info) as f:
+                                  fs, fh, fc = hashes(f)
+                              if fs != info.file_size or fc != f"{info.CRC:08x}":
+                                  raise RuntimeError(f"CRC/tamanho inválido: {info.filename}")
+                              files.append({**old.get(info.filename, {}), "path": info.filename,
+                                            "size": fs, "sha256": fh, "crc32": fc})
+                  elif p["type"] == "file" and len(old) == 1:
+                      rel, previous = next(iter(old.items()))
+                      files = [{**previous, "path": rel, "size": size, "sha256": actual, "crc32": crc}]
+                  else:
+                      raise RuntimeError(f"Tipo de parte inesperado: {name}")
+                  p.update(size=size, sha256=actual, files=files)
+                  dest.unlink()
+                  changed += 1
+              if not changed:
+                  print("Tudo atualizado. Manifesto preservado.")
+              else:
+                  for (tag, name), expected in snapshot.items():
+                      if fingerprint(asset(tag, name)) != expected:
+                          raise RuntimeError(f"Asset mudou durante a execução: {name}. Execute novamente.")
+                  path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+                  gh("release", "upload", "cache-manifest", str(path), "--clobber")
+                  print(f"Manifesto atualizado: {changed} parte(s).")
+          PY
