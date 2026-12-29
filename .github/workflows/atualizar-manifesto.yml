@@ -2,6 +2,8 @@ name: Atualizar manifesto Rise City
 
 "on":
   workflow_dispatch: {}
+  release:
+    types: [published, edited]
   push:
     branches: [main]
     paths:
@@ -12,12 +14,14 @@ name: Atualizar manifesto Rise City
 permissions:
   contents: write
 
-concurrency:
-  group: risecity-cache-manifest
-  cancel-in-progress: false
-
 jobs:
   atualizar:
+    if: >-
+      github.event_name != 'release' ||
+      (startsWith(github.event.release.tag_name, 'cache-') && github.event.release.tag_name != 'cache-manifest')
+    concurrency:
+      group: risecity-cache-manifest
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
