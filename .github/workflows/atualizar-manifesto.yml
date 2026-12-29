@@ -1,6 +1,6 @@
 name: Atualizar manifesto Rise City
 
-on:
+"on":
   workflow_dispatch:
   schedule:
     - cron: '7,22,37,52 * * * *'
