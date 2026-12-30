@@ -19,7 +19,11 @@ function github(token, fetcher) {
       },
     });
     if (!response.ok) {
-      throw new Error(`GitHub respondeu HTTP ${response.status} em ${new URL(url).pathname}`);
+      const details = await response.json().catch(() => null);
+      const message = typeof details?.message === "string"
+        ? ` (${details.message.replaceAll(token, "[redigido]").slice(0, 240)})`
+        : "";
+      throw new Error(`GitHub respondeu HTTP ${response.status} em ${new URL(url).pathname}${message}`);
     }
     return response;
   };
@@ -91,14 +95,14 @@ export async function checkCache(token, storage, fetcher = fetch, now = Date.now
   const fingerprint = JSON.stringify(changed);
   const previous = await storage.get("dispatch");
   if (previous?.fingerprint === fingerprint && now() - previous.at < COOLDOWN_MS) {
-    return "recently-dispatched";
+    return "dispatch-cooldown";
   }
 
   const runs = await (await api(`${WORKFLOW}/runs?per_page=10`)).json();
   if (runs.workflow_runs.some(run => run.status !== "completed")) return "workflow-pending";
 
-  await api(`${WORKFLOW}/dispatches`, { method: "POST", body: JSON.stringify({ ref: "main" }) });
   await storage.put("dispatch", { fingerprint, at: now() });
+  await api(`${WORKFLOW}/dispatches`, { method: "POST", body: JSON.stringify({ ref: "main" }) });
   console.log("Manifesto solicitado para", changed.map(([id]) => id).join(", "));
   return "dispatched";
 }
