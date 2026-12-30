@@ -14,7 +14,7 @@ function fake({ changed = [], missing = false, busy = false, staleManifest = fal
     sha256: OLD,
     size: 1000,
   }));
-  const manifest = JSON.stringify({ complete: true, parts });
+  let manifest = JSON.stringify({ complete: true, parts });
   const releaseAssets = parts.map((part, i) => ({
     tag_name: `cache-part-${i}`,
     assets: missing && i === 0 ? [] : [{
@@ -65,6 +65,17 @@ function fake({ changed = [], missing = false, busy = false, staleManifest = fal
     calls,
     dispatches: () => calls.filter(([, init]) => init.method === "POST"),
     check: (now = 100_000) => checkCache("test-credential", storage, fetcher, () => now),
+    replaceAsset(index, sha256) {
+      releaseAssets[index].assets[0].digest = `sha256:${sha256}`;
+    },
+    publishManifest(index, sha256) {
+      parts[index].sha256 = sha256;
+      manifest = JSON.stringify({ complete: true, parts });
+      const asset = releases[0].assets[0];
+      asset.id += 1;
+      asset.size = Buffer.byteLength(manifest);
+      asset.digest = `sha256:${createHash("sha256").update(manifest).digest("hex")}`;
+    },
   };
 }
 
@@ -80,6 +91,19 @@ test("troca de assets detectada por SHA, mesmo com o mesmo tamanho, dispara uma 
   assert.equal(await server.check(), "dispatched");
   assert.equal(await server.check(115_000), "dispatch-cooldown");
   assert.equal(server.dispatches().length, 1);
+});
+
+test("trocar para a versão nova, voltar para a antiga e reenviar a nova dispara a cada mudança", async () => {
+  const server = fake();
+  assert.equal(await server.check(100_000), "unchanged");
+  for (const [index, version] of [NEW, OLD, NEW].entries()) {
+    const now = 110_000 + index * 10_000;
+    server.replaceAsset(0, version);
+    assert.equal(await server.check(now), "dispatched");
+    server.publishManifest(0, version);
+    assert.equal(await server.check(now + 1_000), "unchanged");
+  }
+  assert.equal(server.dispatches().length, 3);
 });
 
 test("disparo recusado registra a causa e aguarda antes de tentar de novo", async () => {
