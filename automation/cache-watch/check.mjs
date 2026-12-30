@@ -10,7 +10,7 @@ function github(token, fetcher) {
     const response = await fetcher(url, {
       ...init,
       cache: "no-store",
-      redirect: "error",
+      redirect: "manual",
       headers: {
         "Accept": "application/vnd.github+json",
         "Authorization": `Bearer ${token}`,
