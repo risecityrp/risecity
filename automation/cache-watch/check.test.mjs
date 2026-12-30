@@ -7,7 +7,7 @@ const OLD = "a".repeat(64);
 const NEW = "b".repeat(64);
 const ROOT = "https://github.com/risecityrp/risecity/releases/download/";
 
-function fake({ changed = [], missing = false, busy = false, staleManifest = false } = {}) {
+function fake({ changed = [], missing = false, busy = false, staleManifest = false, dispatchStatus = 204 } = {}) {
   const parts = Array.from({ length: 21 }, (_, i) => ({
     id: `part-${i}`,
     url: `${ROOT}cache-part-${i}/asset-${i}.zip`,
@@ -56,7 +56,10 @@ function fake({ changed = [], missing = false, busy = false, staleManifest = fal
     assert.ok(url.endsWith("/atualizar-manifesto.yml/dispatches"));
     assert.equal(init.method, "POST");
     assert.deepEqual(JSON.parse(init.body), { ref: "main" });
-    return new Response(null, { status: 204 });
+    if (dispatchStatus === 403) {
+      return Response.json({ message: "Resource not accessible by personal access token" }, { status: 403 });
+    }
+    return new Response(null, { status: dispatchStatus });
   };
   return {
     calls,
@@ -75,8 +78,17 @@ test("cache em dia consulta o catálogo e o manifesto sem disparar Actions", asy
 test("troca de assets detectada por SHA, mesmo com o mesmo tamanho, dispara uma vez", async () => {
   const server = fake({ changed: [0, 20] });
   assert.equal(await server.check(), "dispatched");
-  assert.equal(await server.check(115_000), "recently-dispatched");
+  assert.equal(await server.check(115_000), "dispatch-cooldown");
   assert.equal(server.dispatches().length, 1);
+});
+
+test("disparo recusado registra a causa e aguarda antes de tentar de novo", async () => {
+  const server = fake({ changed: [0], dispatchStatus: 403 });
+  await assert.rejects(server.check(), /HTTP 403.*Resource not accessible/);
+  assert.equal(await server.check(115_000), "dispatch-cooldown");
+  assert.equal(server.dispatches().length, 1);
+  await assert.rejects(server.check(160_000), /HTTP 403/);
+  assert.equal(server.dispatches().length, 2);
 });
 
 test("upload ainda incompleto preserva o manifesto atual", async () => {
